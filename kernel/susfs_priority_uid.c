@@ -456,8 +456,8 @@ static int priority_uid_apply_command(const char *val)
 		rc = susfs_priority_uid_set("");
 		goto out;
 	}
-	if (!strncmp(cmd, "set ", 4)) {
-		arg = cmd + 4;
+	if (!strncmp(cmd, "cover-set ", 10)) {
+		arg = cmd + 10;
 		while (*arg == ' ')
 			arg++;
 		rc = susfs_priority_uid_set(arg);
@@ -538,7 +538,7 @@ static int priority_uid_seq_show(struct seq_file *m, void *v)
 	if (listed > shown)
 		seq_printf(m, "(%d more uid(s) not shown)\n", listed - shown);
 	seq_printf(m, "filtered: %d uid(s)\n", listed);
-	seq_puts(m, "# write: add <pkg> | del <pkg> | clear | set <pkg,pkg>\n");
+	seq_puts(m, "# write: add <pkg> | del <pkg> | clear | cover-set <pkg,pkg>\n");
 	kfree(apps);
 	return 0;
 }
