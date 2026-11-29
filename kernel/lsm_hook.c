@@ -1124,10 +1124,28 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
     }
 
     for (; head < head_end; head++) {
-        hlist_for_each_entry (entry, head, list) {
-            void **slot = (void **)((char *)entry + hook->hook_offset);
-            void *current_origin = READ_ONCE(*slot);
+        struct security_hook_list *e;
+        void *first = NULL;
+
+        /* Every pointer below is read with copy_from_kernel_nofault() and checked before it
+         * is dereferenced.  The walk is over heads_addr + k*sizeof(struct
+         * security_hook_heads) as THIS module was compiled, and a kernel whose hook order
+         * or size differs makes some of those words are not list heads at all.  On
+         * android12-5.10 one of them held 0x1000000018; hlist_for_each_entry() turned it
+         * into an entry and the READ_ONCE() of its hook slot faulted at 0x1000000030
+         * (measured, ksu_lsm_hook+0x3c4, PC 0x1000000018 + hook_offset). */
+        if (ksu_lsm_read_ptr(&head->first, &first) || !first)
+            continue;
+
+        for (e = hlist_entry_safe(first, struct security_hook_list, list);
+             e && ksu_lsm_kptr_plausible(e); ) {
+            void **slot = (void **)((char *)e + hook->hook_offset);
+            void *current_origin = NULL;
+            void *next = NULL;
             int j;
+
+            if (ksu_lsm_read_ptr(slot, &current_origin))
+                break;			/* not a readable entry: stop this list */
             for (j = 0; j < ksu_lsm_hook_count; j++) {
                 if (ksu_lsm_hook_entries[j].hook->replacement == current_origin) {
                     current_origin = ksu_lsm_hook_entries[j].hook->original;
@@ -1141,11 +1159,14 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
             if (current_origin == target) {
                 SUSFS_LOGI("found %s (target %s) at head offset %ld (provided %ld)\n", hook->head_name, hook->target_name,
                         (unsigned long)head - heads_addr, hook->head_offset);
-                selected_entry = entry;
+                selected_entry = e;
                 selected_slot = slot;
                 selected_origin = current_origin;
                 break;
             }
+            if (ksu_lsm_read_ptr(&e->list.next, &next) || !next)
+                break;
+            e = hlist_entry_safe(next, struct security_hook_list, list);
         }
         if (selected_entry) {
             if (hook->offset) {
@@ -1155,27 +1176,49 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
                     ret = -EINVAL;
                     goto out_unlock;
                 }
-                hlist_for_each_entry (entry, head, list) {
-                    void **slot = (void **)((char *)entry + hook->hook_offset);
-                    void *current_origin = READ_ONCE(*slot);
-                    if (current_origin == hook->replacement) {
-                        ret = -EALREADY;
-                        goto out_unlock;
+                {
+                    struct security_hook_list *e2;
+                    void *first2 = NULL;
+
+                    if (!ksu_lsm_read_ptr(&head->first, &first2)) {
+                        for (e2 = hlist_entry_safe(first2, struct security_hook_list, list);
+                             e2 && ksu_lsm_kptr_plausible(e2); ) {
+                            void **slot2 = (void **)((char *)e2 + hook->hook_offset);
+                            void *cur2 = NULL;
+                            void *next2 = NULL;
+
+                            if (ksu_lsm_read_ptr(slot2, &cur2) ||
+                                ksu_lsm_read_ptr(&e2->list.next, &next2))
+                                break;
+                            if (cur2 == hook->replacement) {
+                                ret = -EALREADY;
+                                goto out_unlock;
+                            }
+                            if (!next2)
+                                break;
+                            e2 = hlist_entry_safe(next2, struct security_hook_list, list);
+                        }
                     }
-                }
-                if (head->first) {
-                    selected_entry = hlist_entry(head->first, struct security_hook_list, list);
-                    selected_slot = (void **)((char *)selected_entry + hook->hook_offset);
-                    selected_origin = *selected_slot;
-                } else {
-                    selected_entry = &hook->list;
-                    hook->list.head = head;
-                    hook->list.list.next = NULL;
-                    hook->list.list.pprev = &head->first;
-                    hook->list.lsm = "ksu";
-                    *(void **)((char *)selected_entry + hook->hook_offset) = hook->replacement;
-                    selected_slot = (void **)&head->first;
-                    selected_origin = NULL;
+                    if (first2) {
+                        selected_entry = hlist_entry_safe(first2, struct security_hook_list, list);
+                        if (!ksu_lsm_kptr_plausible(selected_entry)) {
+                            pr_err("lsm_hook: %s: entry at the offset head is not a kernel pointer - refusing\n",
+                                    hook->head_name ?: "unknown");
+                            ret = -ENOENT;
+                            goto out_unlock;
+                        }
+                        selected_slot = (void **)((char *)selected_entry + hook->hook_offset);
+                        selected_origin = READ_ONCE(*selected_slot);
+                    } else {
+                        selected_entry = &hook->list;
+                        hook->list.head = head;
+                        hook->list.list.next = NULL;
+                        hook->list.list.pprev = &head->first;
+                        hook->list.lsm = "ksu";
+                        *(void **)((char *)selected_entry + hook->hook_offset) = hook->replacement;
+                        selected_slot = (void **)&head->first;
+                        selected_origin = NULL;
+                    }
                 }
             }
             break;
