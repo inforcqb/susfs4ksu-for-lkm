@@ -8,6 +8,7 @@
 
 [![Telegram](https://img.shields.io/badge/Telegram-Join%20%40susfs4ksuforlkm-26A5E4?logo=telegram&logoColor=white)](https://t.me/susfs4ksuforlkm)
 [![QQ 群 1125256073](https://img.shields.io/badge/QQ-1125256073-12B7F5?logo=qq&logoColor=white)](https://qm.qq.com/q/yMYVB9m0VO)
+
 ![Android 12+](https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&logoColor=white)
 ![arm64-v8a](https://img.shields.io/badge/arm64--v8a-6E7681?logo=arm&logoColor=white)
 ![GKI 5.10 ~ 6.18](https://img.shields.io/badge/GKI-5.10%20~%206.18-1F6FEB?logo=linux&logoColor=white)
