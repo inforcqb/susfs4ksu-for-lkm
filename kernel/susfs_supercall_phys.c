@@ -88,6 +88,16 @@ static long __nocfi reboot_wrapper(const struct pt_regs *regs)
 		goto orig;
 
 	if (!susfs_supercall_cmd_handled(cmd)) {
+		/* The feature bit is set by the layer init itself, so before the
+		 * worker armed that layer the command looks unsupported.  Stage it
+		 * instead of refusing (issue #218 moved the arming after
+		 * module_init returned). */
+		if (!susfs_init_done()) {
+			long size = susfs_stash_cmd_size(cmd);
+
+			if (size > 0 && payload)
+				susfs_stash_supercall(cmd, payload, (size_t)size);
+		}
 		SUSFS_LOGI("susfs supercall: unsupported cmd 0x%x\n", cmd);
 		goto orig;
 	}
