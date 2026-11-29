@@ -188,8 +188,7 @@ int susfs_stash_proc(const char *node, const char *text)
 
 static void susfs_stash_proc_replay(const char *node, const char *text)
 {
-	SUSFS_LOGI("stash: /proc/%s replay not wired yet (text=%s)
-", node, text);
+	SUSFS_LOGI("stash: /proc/%s replay not wired yet (text=%s)\n", node, text);
 }
 
 void susfs_stash_flush(void)
