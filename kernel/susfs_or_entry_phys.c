@@ -20,6 +20,7 @@ struct susfs_open_how {
 };
 
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "symbol_resolver.h"
 #include "susfs_or_entry_data.h"
 #include "susfs_or_entry_phys.h"
@@ -225,7 +226,7 @@ __nocfi noinline long susfs_or_entry_redirect(const struct pt_regs *regs, int ki
 		 * it is not. */
 		if (usize < sizeof(how))
 			return SUSFS_OR_ENTRY_PASS;
-		if (copy_from_user(&how, (const void __user *)regs->regs[2], sizeof(how)))
+		if (susfs_copyin(&how, (const void __user *)regs->regs[2], sizeof(how)))
 			return SUSFS_OR_ENTRY_PASS;
 		if (usize > sizeof(how) &&
 		    (!susfs_or_syms.check_zeroed_user ||

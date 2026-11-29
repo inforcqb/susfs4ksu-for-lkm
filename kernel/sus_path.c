@@ -52,6 +52,7 @@
 #include <linux/version.h>	/* LINUX_VERSION_CODE: the setxattr hook's first argument */
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_path_match.h"
 #include "sus_path_data.h"
 #include "sus_path_view.h"
@@ -1954,7 +1955,7 @@ static long sus_path_filter(unsigned long buf, long count,
         long nlen;
         bool hide;
 
-        if (copy_from_user(&reclen, (void __user *)(buf + offset + lay->reclen_off),
+        if (susfs_copyin(&reclen, (void __user *)(buf + offset + lay->reclen_off),
                            sizeof(reclen))) {
             failed = true;
             break;
@@ -1972,14 +1973,14 @@ static long sus_path_filter(unsigned long buf, long count,
          * AArch32 compat record.  A 32-bit record exists only when the number fit
          * (compat_filldir answers -EOVERFLOW otherwise), so the low 4 bytes are the whole value. */
         if (lay->ino_size == 8) {
-            if (copy_from_user(&ino, (void __user *)(buf + offset), sizeof(u64))) {
+            if (susfs_copyin(&ino, (void __user *)(buf + offset), sizeof(u64))) {
                 failed = true;
                 break;
             }
         } else {
             u32 ino32;
 
-            if (copy_from_user(&ino32, (void __user *)(buf + offset), sizeof(ino32))) {
+            if (susfs_copyin(&ino32, (void __user *)(buf + offset), sizeof(ino32))) {
                 failed = true;
                 break;
             }
@@ -1998,7 +1999,7 @@ static long sus_path_filter(unsigned long buf, long count,
             failed = true;
             break;
         }
-        if (copy_from_user(name, (void __user *)(buf + offset + lay->name_off), nlen)) {
+        if (susfs_copyin(name, (void __user *)(buf + offset + lay->name_off), nlen)) {
             failed = true;
             break;
         }
@@ -2018,7 +2019,7 @@ static long sus_path_filter(unsigned long buf, long count,
         /* A record only needs the bounce buffer once something ahead of it was
          * dropped; until then written == offset and it is already in place. */
         if (written != offset) {
-            if (copy_from_user(tmp, (void __user *)(buf + offset), reclen)) {
+            if (susfs_copyin(tmp, (void __user *)(buf + offset), reclen)) {
                 failed = true;
                 break;
             }
@@ -2451,7 +2452,7 @@ static ssize_t sus_path_proc_write(struct file *file, const char __user *buf,
         return 0;
     if (len >= sizeof(cmd))
         return -EINVAL;
-    if (copy_from_user(cmd, buf, len))
+    if (susfs_copyin(cmd, buf, len))
         return -EFAULT;
     cmd[len] = '\0';
 
@@ -3117,7 +3118,7 @@ void sus_path_supercall(unsigned int cmd, void __user **arg)
     bool pending_ok = (cmd == CMD_SUSFS_ADD_SUS_PATH_LOOP);
     int rc;
 
-    if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+    if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
         info.err = -EFAULT;
         goto out;
     }

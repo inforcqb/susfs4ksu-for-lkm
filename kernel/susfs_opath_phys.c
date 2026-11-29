@@ -66,6 +66,7 @@
 
 #include "symbol_resolver.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_path.h"
 #include "susfs_control.h"
 #include "susfs_opath.h"
@@ -349,7 +350,7 @@ __nocfi long susfs_opath_post_fd(long ret)
  *     layer would quietly skip every 32-bit open() it exists to catch.
  *   - openat2 (fs/open.c:1344) has a struct open_how __user * as argument 3: no flags to read,
  *     so it passes -1 and always runs the full post-check.  A fast path there would need a
- *     copy_from_user() for a syscall libc never issues by itself, and a failed copy would have
+ *     susfs_copyin() for a syscall libc never issues by itself, and a failed copy would have
  *     to fall back to the full check anyway.
  * With a readable register the flags test runs BEFORE fget_raw(), so an ordinary open pays one
  * register read and one taken branch instead of an fget_raw()/fput() pair.  The skip is exact

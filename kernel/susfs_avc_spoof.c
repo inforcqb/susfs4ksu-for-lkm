@@ -16,6 +16,7 @@
 #include <linux/version.h>	/* LINUX_VERSION_CODE: slow_avc_audit() lost its leading `state` in 6.4 */
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_path.h"
 #include "susfs_avc_spoof.h"
 #include "susfs_avc_policy.h"
@@ -67,7 +68,7 @@ static ssize_t avc_proc_write(struct file *file, const char __user *buf,
 	if (!susfs_control_visible())
 		return -ENOENT;
 
-	if (copy_from_user(&c, buf, 1))
+	if (susfs_copyin(&c, buf, 1))
 		return -EFAULT;
 
 	if (c != '1' && c != '0') {
@@ -151,7 +152,7 @@ void susfs_avc_spoof_supercall(void __user **arg)
 {
 	struct st_susfs_avc_log_spoofing info = {0};
 
-	if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+	if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
 		info.err = -EFAULT;
 		goto out;
 	}

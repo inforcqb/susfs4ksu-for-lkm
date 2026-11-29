@@ -15,6 +15,7 @@
 
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "susfs_enable_log_phys.h"
 #include "susfs_enable_log_policy.h"
 
@@ -33,7 +34,7 @@ void susfs_enable_log_supercall(void __user **arg)
 {
 	struct st_susfs_log info = {0};
 
-	if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+	if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
 		info.err = -EFAULT;
 		goto out;
 	}

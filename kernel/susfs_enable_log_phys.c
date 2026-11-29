@@ -16,6 +16,7 @@
 #include "susfs_enable_log_phys.h"
 #include "susfs_enable_log_policy.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "susfs_main_data.h"
 
 static int log_proc_show(struct seq_file *m, void *v)
@@ -46,7 +47,7 @@ static ssize_t log_proc_write(struct file *file, const char __user *buf,
 	if (!susfs_control_visible())
 		return -ENOENT;
 
-	if (copy_from_user(&c, buf, 1))
+	if (susfs_copyin(&c, buf, 1))
 		return -EFAULT;
 
 	/* Only '0' and '1' are the protocol.  The old code accepted every other

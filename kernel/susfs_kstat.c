@@ -52,6 +52,7 @@
 #include <linux/version.h>	/* LINUX_VERSION_CODE: the inode ctime accessor */
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_path.h"
 #include "susfs_control.h"
 #include "susfs_dirent.h"
@@ -200,7 +201,7 @@ static bool susfs_kstat_gate_ok(void)
  * kstat_table_lock; their callers hold kstat_lock, making the index they pass stable. */
 
 /* Cheapest possible gate for the READ paths: with nothing registered no lookup can match, which on
- * the stat layer's entry tail saves the two copy_from_user() reads the spoofers do before matching, and
+ * the stat layer's entry tail saves the two susfs_copyin() reads the spoofers do before matching, and
  * on the show_map_vma kprobe (still armed after a `clear`) saves an uncontended spinlock per VMA
  * (the vfs_getattr kretprobe this sentence used to name is gone - see the note above struct
  * kstat_call_counters).
@@ -646,11 +647,11 @@ static bool susfs_kstat_spoof_statbuf(struct kstat_call_state *st, unsigned long
 		return false;
 	}
 
-	if (copy_from_user(&ino, (void __user *)(statbuf + ST_INO_OFF), sizeof(ino))) {
+	if (susfs_copyin(&ino, (void __user *)(statbuf + ST_INO_OFF), sizeof(ino))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
-	if (copy_from_user(&dev, (void __user *)(statbuf + ST_DEV_OFF), sizeof(dev))) {
+	if (susfs_copyin(&dev, (void __user *)(statbuf + ST_DEV_OFF), sizeof(dev))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
@@ -936,11 +937,11 @@ static bool susfs_kstat_spoof_compat_statbuf(struct kstat_call_state *st, unsign
 		return false;
 	}
 
-	if (copy_from_user(&ino, (void __user *)(statbuf + STAT64_ST_BROKEN_INO_OFF), sizeof(ino))) {
+	if (susfs_copyin(&ino, (void __user *)(statbuf + STAT64_ST_BROKEN_INO_OFF), sizeof(ino))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
-	if (copy_from_user(&dev, (void __user *)(statbuf + STAT64_ST_DEV_OFF), sizeof(dev))) {
+	if (susfs_copyin(&dev, (void __user *)(statbuf + STAT64_ST_DEV_OFF), sizeof(dev))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
@@ -1084,11 +1085,11 @@ static bool susfs_kstat_spoof_compat_stat(struct kstat_call_state *st, unsigned 
 		return false;
 	}
 
-	if (copy_from_user(&ino, (void __user *)(statbuf + COMPAT_STAT_ST_INO_OFF), sizeof(ino))) {
+	if (susfs_copyin(&ino, (void __user *)(statbuf + COMPAT_STAT_ST_INO_OFF), sizeof(ino))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
-	if (copy_from_user(&dev, (void __user *)(statbuf + COMPAT_STAT_ST_DEV_OFF), sizeof(dev))) {
+	if (susfs_copyin(&dev, (void __user *)(statbuf + COMPAT_STAT_ST_DEV_OFF), sizeof(dev))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
@@ -1332,7 +1333,7 @@ static bool susfs_kstat_spoof_statx(struct kstat_call_state *st, unsigned long s
 		return false;
 	}
 
-	if (copy_from_user(&ino, (void __user *)(sbuf + o->ino), sizeof(ino))) {
+	if (susfs_copyin(&ino, (void __user *)(sbuf + o->ino), sizeof(ino))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
@@ -1340,16 +1341,16 @@ static bool susfs_kstat_spoof_statx(struct kstat_call_state *st, unsigned long s
 	 * other stat families put in st_dev (sus_kstat_entry.dev): read both halves and encode
 	 * them the same way, or the lookup key can never match and the whole statx spoof is dead.
 	 * (Reading only stx_dev_major here is exactly that bug.) */
-	if (copy_from_user(&dev_major, (void __user *)(sbuf + o->dev), sizeof(dev_major))) {
+	if (susfs_copyin(&dev_major, (void __user *)(sbuf + o->dev), sizeof(dev_major))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
-	if (copy_from_user(&dev_minor, (void __user *)(sbuf + o->dev_minor), sizeof(dev_minor))) {
+	if (susfs_copyin(&dev_minor, (void __user *)(sbuf + o->dev_minor), sizeof(dev_minor))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
 	dev = new_encode_dev(MKDEV(dev_major, dev_minor));
-	if (copy_from_user(&buf_mask, (void __user *)(sbuf + o->mask), sizeof(buf_mask))) {
+	if (susfs_copyin(&buf_mask, (void __user *)(sbuf + o->mask), sizeof(buf_mask))) {
 		atomic_inc(&st->cnt->uaccess);
 		return false;
 	}
@@ -2094,7 +2095,7 @@ void susfs_kstat_supercall(unsigned int cmd, void __user **arg)
 	struct st_susfs_sus_kstat info = {0};
 	int err = -EINVAL;
 
-	if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+	if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
 		info.err = -EFAULT;
 		goto out;
 	}
@@ -2353,7 +2354,7 @@ static ssize_t kstat_proc_write(struct file *file, const char __user *buf,
 
 	if (len >= sizeof(cmd))
 		len = sizeof(cmd) - 1;
-	if (copy_from_user(cmd, buf, len))
+	if (susfs_copyin(cmd, buf, len))
 		return -EFAULT;
 	cmd[len] = 0;
 

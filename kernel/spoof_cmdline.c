@@ -12,6 +12,7 @@
 #include <linux/uaccess.h>
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "spoof_cmdline.h"
 #include "spoof_cmdline_data.h"
 #include "spoof_cmdline_phys.h"
@@ -70,7 +71,7 @@ void susfs_spoof_cmdline_supercall(void __user **arg)
 		return;
 	}
 
-	if (copy_from_user(info, (void __user *)*arg, sizeof(*info))) {
+	if (susfs_copyin(info, (void __user *)*arg, sizeof(*info))) {
 		info->err = -EFAULT;
 		goto out;
 	}

@@ -6,6 +6,7 @@
 #include <linux/uaccess.h>
 #include <linux/mm.h>
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_path.h"
 #include "susfs_control.h"
 #include "susfs_hide_syms.h"
@@ -63,7 +64,7 @@ static ssize_t hide_modules_proc_write(struct file *file, const char __user *buf
 		return 0;
 	if (len >= sizeof(cmd))
 		return -EINVAL;
-	if (copy_from_user(cmd, buf, len))
+	if (susfs_copyin(cmd, buf, len))
 		return -EFAULT;
 	cmd[len] = '\0';
 

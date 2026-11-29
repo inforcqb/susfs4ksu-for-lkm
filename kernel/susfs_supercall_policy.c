@@ -21,13 +21,14 @@
 #include "susfs_open_redirect.h"
 #include "susfs_supercall_data.h"
 #include "susfs_supercall_policy.h"
+#include "susfs_stash.h"
 #include "susfs_uname.h"
 
 static void susfs_show_version(void __user **arg)
 {
 	struct st_susfs_version info = {0};
 
-	if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+	if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
 		info.err = -EFAULT;
 		goto out;
 	}
@@ -42,7 +43,7 @@ static void susfs_show_variant(void __user **arg)
 {
 	struct st_susfs_variant info = {0};
 
-	if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+	if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
 		info.err = -EFAULT;
 		goto out;
 	}
@@ -138,6 +139,18 @@ bool susfs_supercall_cmd_handled(unsigned int cmd)
 
 void susfs_supercall_dispatch(unsigned int cmd, void __user **arg)
 {
+	/* Before the worker finished arming the layers, a mutating command is
+	 * copied into kernel memory and replayed later (issue #218 moved the
+	 * layer arming after module_init returned).  Read-only commands and
+	 * the ones with no staged size keep their normal path. */
+	if (!susfs_init_done()) {
+		long size = susfs_stash_cmd_size(cmd);
+
+		if (size > 0 && arg && *arg) {
+			if (!susfs_stash_supercall(cmd, *arg, (size_t)size))
+				return;
+		}
+	}
 	switch (cmd) {
 	case CMD_SUSFS_SHOW_VERSION:
 		susfs_show_version(arg);

@@ -57,6 +57,7 @@
 #include <linux/security.h>	/* security_secctx_to_secid */
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_path.h"
 #include "susfs_control.h"
 #include "susfs_helpers.h"
@@ -1600,7 +1601,7 @@ static ssize_t or_proc_write(struct file *file, const char __user *buf,
 
 	if (len >= sizeof(cmd))
 		len = sizeof(cmd) - 1;
-	if (copy_from_user(cmd, buf, len))
+	if (susfs_copyin(cmd, buf, len))
 		return -EFAULT;
 	cmd[len] = 0;
 
@@ -1643,7 +1644,7 @@ void susfs_open_redirect_supercall(void __user **arg)
 	struct st_susfs_open_redirect info = {0};
 	int err;
 
-	if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+	if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
 		info.err = -EFAULT;
 		goto out;
 	}

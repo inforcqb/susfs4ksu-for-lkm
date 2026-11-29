@@ -4,6 +4,7 @@
  * Loaded via `ksud insmod`, with unexported symbols relocated via kallsyms.
  */
 #include <linux/module.h>
+#include <linux/workqueue.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/version.h>	/* LINUX_VERSION_CODE: the MODULE_IMPORT_NS spelling below */
@@ -15,6 +16,7 @@
 #include "patch_memory.h"	/* ksu_patch_memory_init(): the flush helper's name differs per kernel */
 #include "susfs_enable_log.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "ksu_umount_gate.h"
 #include "ksu_allow_gate.h"	/* KernelSU's allow predicate: the control-node gate */
 #include "btf_layout.h"		/* the SELinux inode_security_struct.sid offset, by BTF */
@@ -226,6 +228,12 @@ static const struct {
     { SUSFS_L_HIDE_SYMS, false },
 };
 
+/* module_init() only arms the answerable core and schedules this; the worker
+ * arms the rest.  issue #218: the synchronous version outlived the 2 s
+ * module_init watchdog. */
+static struct work_struct susfs_full_init_work;
+static void susfs_full_init_worker(struct work_struct *work);
+
 static int susfs_load_layer(int id, bool fatal)
 {
     struct susfs_layer *l;
@@ -304,22 +312,35 @@ static int __init susfs_init(void)
         }
     }
 
+    /* The staging area must exist before the first command can arrive. */
+    if (susfs_stash_init())
+        return -ENOMEM;
+
+    /* module_init only does what a command needs to be answerable: the
+     * syscall-table and centre layers, then the supercall channel (which uses
+     * both).  Everything else - the LSM/lookup faces, the path rules, the
+     * feature layers, the /proc nodes and the self-protection entries - is
+     * armed by the worker below.  This split is issue #218: doing it all here
+     * outlived the 2 s module_init watchdog and panicked the phone. */
     for (i = 0; i < (int)ARRAY_SIZE(susfs_load_plan); i++) {
+        int id = susfs_load_plan[i].id;
         int ret;
 
-        ret = susfs_load_layer(susfs_load_plan[i].id, susfs_load_plan[i].fatal);
+        if (id != SUSFS_L_FP_HOOK && id != SUSFS_L_HOOKS &&
+            id != SUSFS_L_SUPERCALL)
+            continue;
+        ret = susfs_load_layer(id, susfs_load_plan[i].fatal);
         if (ret) {
+            susfs_stash_exit();
             susfs_layers_down(SUSFS_L_COUNT - 1);
             return ret;
         }
     }
 
-    susfs_hook_map_report();
-
-    /* Registered last and undone implicitly: these are entries in sus_path's table, which
-     * sus_path_exit() empties while its LSM layer still answers ENOENT for the nodes. */
-    susfs_self_hide_nodes();
-    susfs_relabel_control_nodes();
+    /* From here on the reboot channel answers; commands are staged until the
+     * worker flips susfs_init_done(). */
+    INIT_WORK(&susfs_full_init_work, susfs_full_init_worker);
+    schedule_work(&susfs_full_init_work);
 
     /* Operator note.  The module hides its own traces from EVERY caller, root included (a
      * built-in SUSFS has no module entry, so hiding it only from non-root would leave a
@@ -330,21 +351,55 @@ static int __init susfs_init(void)
      * operator greps for, so it stays unconditional even for a silent load - otherwise
      * "loaded but logging off" is indistinguishable from "not loaded".  The prefix comes
      * from pr_fmt (susfs_log.h), so the message must not repeat it. */
-    pr_info("loaded. This module is filtered out of /proc/modules for every caller including root, so `lsmod | grep susfs` stays empty - check /sys/module/%s instead (a second insmod fails with -EEXIST while it is loaded).\n",
+    pr_info("loaded (init in progress). This module is filtered out of /proc/modules for every caller including root, so `lsmod | grep susfs` stays empty - check /sys/module/%s instead (a second insmod fails with -EEXIST while it is loaded).\n",
             SUSFS_LKM_MODULE_NAME);
+    return 0;
+}
 
-    /* A fallback kprobe on __arm64_sys_reboot is a visible breakpoint, not just an
-     * implementation detail.  Emit this after every layer has armed and only when the
-     * module is actually loaded; keep it unconditional (pr_warn, not SUSFS_LOGI) so it
-     * survives enable_log=0, like the loaded line above. */
+/* The heavy half: every feature layer, the self-protection entries and the
+ * staged commands.  Runs after module_init returned, so the 2 s watchdog of
+ * issue #218 cannot see it. */
+static void susfs_full_init_worker(struct work_struct *work)
+{
+    int i;
+
+    for (i = 0; i < (int)ARRAY_SIZE(susfs_load_plan); i++) {
+        int id = susfs_load_plan[i].id;
+        int ret;
+
+        if (id == SUSFS_L_FP_HOOK || id == SUSFS_L_HOOKS ||
+            id == SUSFS_L_SUPERCALL)
+            continue;
+        ret = susfs_load_layer(id, susfs_load_plan[i].fatal);
+        if (ret) {
+            /* A fatal layer failed: take everything down; the staging area is
+             * released by the exit path. */
+            susfs_layers_down(SUSFS_L_COUNT - 1);
+            return;
+        }
+    }
+
+    susfs_hook_map_report();
+
+    /* Registered last and undone implicitly: these are entries in sus_path's table, which
+     * sus_path_exit() empties while its LSM layer still answers ENOENT for the nodes. */
+    susfs_self_hide_nodes();
+    susfs_relabel_control_nodes();
+
+    /* Replay what arrived while this was running, then open the gate: a command
+     * racing the flush runs directly and cannot be lost in between. */
+    susfs_stash_flush();
+    susfs_mark_init_done();
+
     if (susfs_supercall_kprobe_active())
         pr_warn("supercall delivery fell back to the kprobe path: it leaves a breakpoint on __arm64_sys_reboot, visible through /sys/kernel/debug/kprobes/list and text/instruction inspection - treat this as a side channel.\n");
-
-    return 0;
+    SUSFS_LOGI("async init complete (all layers armed, staged commands replayed)\n");
 }
 
 static void __exit susfs_exit(void)
 {
+    cancel_work_sync(&susfs_full_init_work);
+    susfs_stash_exit();
     susfs_layers_down((int)ARRAY_SIZE(susfs_layers) - 1);
     susfs_hook_engine_exit();
     SUSFS_LOGI("susfs_guard_lkm: exit\n");

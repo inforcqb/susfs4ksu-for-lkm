@@ -902,6 +902,16 @@
       "layer": "D",
       "phase": 18,
       "budget": 0
+    },
+    "kernel/susfs_stash.c": {
+      "layer": "P",
+      "phase": 19,
+      "budget": 0
+    },
+    "kernel/susfs_stash.h": {
+      "layer": "F",
+      "phase": 19,
+      "budget": 0
     }
   },
   "header_contract": {

@@ -6,6 +6,7 @@
 #include <asm/ptrace.h>
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "susfs_hooks.h"
 #include "susfs_uname.h"
 #include "susfs_uname_data.h"
@@ -76,7 +77,7 @@ void susfs_uname_supercall(void __user **arg)
     struct st_susfs_uname info = {0};
     struct susfs_uname_values input;
 
-    if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+    if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
         info.err = -EFAULT;
         goto out;
     }

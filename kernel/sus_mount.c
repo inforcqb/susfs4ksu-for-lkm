@@ -146,6 +146,7 @@
 #include "symbol_resolver.h"
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_mount.h"
 #include "sus_path.h"
 #include "susfs_control.h"
@@ -1083,7 +1084,7 @@ static int sus_mount_statx_ret(struct kretprobe_instance *ri, struct pt_regs *re
         return 0;
 
     atomic_inc(&n_statx_hits);
-    if (copy_from_user(&id, (void __user *)(ubuf + offsetof(struct statx, stx_mnt_id)),
+    if (susfs_copyin(&id, (void __user *)(ubuf + offsetof(struct statx, stx_mnt_id)),
                        sizeof(id))) {
         atomic_inc(&n_statx_copyfail);
         return 0;
@@ -1746,7 +1747,7 @@ static ssize_t sus_mount_keep_proc_write(struct file *file, const char __user *b
 	cmd = kvmalloc(len + 1, GFP_KERNEL);
 	if (!cmd)
 		return -ENOMEM;
-	if (copy_from_user(cmd, buf, len)) {
+	if (susfs_copyin(cmd, buf, len)) {
 		kvfree(cmd);
 		return -EFAULT;
 	}
@@ -2389,7 +2390,7 @@ void susfs_sus_mount_supercall(void __user **arg)
     struct st_susfs_hide_sus_mnts_for_non_su_procs info = {0};
     int rc;
 
-    if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+    if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
         info.err = -EFAULT;
         goto out;
     }

@@ -29,6 +29,7 @@
 #include <linux/seq_file.h>
 #include "susfs_abi.h"
 #include "susfs_log.h"
+#include "susfs_stash.h"
 #include "sus_map.h"
 #include "susfs_control.h"
 #include "susfs_helpers.h"
@@ -1172,7 +1173,7 @@ static ssize_t sus_map_proc_write(struct file *file, const char __user *buf,
     cmd = kvmalloc(len + 1, GFP_KERNEL);
     if (!cmd)
         return -ENOMEM;
-    if (copy_from_user(cmd, buf, len)) {
+    if (susfs_copyin(cmd, buf, len)) {
         kvfree(cmd);
         return -EFAULT;
     }
@@ -1307,7 +1308,7 @@ void susfs_sus_map_supercall(void __user **arg)
     struct inode *inode;
     int rc;
 
-    if (copy_from_user(&info, (void __user *)*arg, sizeof(info))) {
+    if (susfs_copyin(&info, (void __user *)*arg, sizeof(info))) {
         info.err = -EFAULT;
         goto out;
     }
