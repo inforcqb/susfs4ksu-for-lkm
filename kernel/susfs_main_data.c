@@ -12,6 +12,7 @@
 #include "susfs_opath.h"
 #include "sus_map.h"
 #include "sus_mount.h"
+#include "susfs_priority_uid.h"
 #include "susfs_hide_syms.h"
 #include "susfs_core.h"
 #include "susfs_hook_map.h"
@@ -52,6 +53,10 @@ const char *const susfs_self_hide_paths[] = {
      * entries and the counters that say whether a wrapper ever ran. */
     SUSFS_OPATH_NODE,
     SUSFS_MAP_NODE,
+    /* priority_uid's node: it names the packages that are filtered and the uids
+     * resolved from them, which is also the only way to see whether a rebuild
+     * actually matched anything. */
+    SUSFS_PRIORITY_UID_NODE,
     /* The module's own sysfs directory is NOT here: it belongs to hide_module
      * (susfs_hide_syms.c), which adds and drops that rule at runtime. */
 };

@@ -29,6 +29,9 @@
 #include <linux/string.h>
 #include <linux/uidgid.h>
 #include <linux/workqueue.h>
+#include <linux/atomic.h>
+#include <linux/proc_fs.h>	/* proc_create() for /proc/susfs_priority_uid */
+#include <linux/seq_file.h>	/* single_open()/seq_printf() for the same node */
 
 #include "susfs_abi.h"
 #include "susfs_priority_uid.h"
@@ -36,6 +39,8 @@
 #include "symbol_resolver.h"	/* find_kernel_symbol_exact_any: module symbol */
 #include "susfs_hook_engine.h"	/* susfs_hook_override: the hook resolver's table */
 #include "hk_inline.h"		/* entry-stub inline hook for KernelSU's observer */
+#include "ksu_allow_gate.h"	/* susfs_control_visible(): the node gate is su's own */
+#include "susfs_control.h"	/* susfs_control_node_allowed() */
 
 /* KernelSU's package observer callback (kernel/manager/pkg_observer.c,
  * "ksu_defer_track_throne"): called from /data/system's fsnotify event, i.e. on
@@ -68,6 +73,10 @@ struct susfs_priority_bitmap {
 
 static struct susfs_priority_bitmap __rcu *priority_bitmap;
 static DEFINE_MUTEX(priority_lock);
+/* Hits on the filtered set since load.  The syscalls answer exactly like the kernel does for
+ * any other hidden uid, so without this counter "the list was rebuilt wrong" and "the wrapper
+ * never ran" look the same from user space. */
+static atomic_t priority_hits = ATOMIC_INIT(0);
 
 /* Parse one comma/whitespace-separated token and mark its uid in bits.
  * Returns 1 on a match, 0 when the package is not in the list, -errno on a
@@ -133,6 +142,12 @@ static int priority_build_bitmap(const char *apps, unsigned long *bits)
 	ssize_t n;
 	int found = 0;
 	const char *p = apps;
+
+	/* An empty list is a real answer (clear): the bitmap is empty, and there is no reason
+	 * to read the package database - which would also make `clear` fail on a device where
+	 * that read fails, leaving every previous uid filtered. */
+	if (!apps || !*apps)
+		return 0;
 
 	/* The rebuild runs on a workqueue worker (SELinux domain kworker_t), and
 	 * system_data_file is not readable from there: measured EACCES (-13) on
@@ -226,17 +241,31 @@ static int priority_rebuild(const char *apps)
 int susfs_priority_uid_set(const char *apps)
 {
 	char *copy;
+	int rc;
 
 	if (!apps)
 		return -EINVAL;
+	/* The ABI field is app_strings[65535]; a list grown past it through the node would be
+	 * silently truncated by the next supercall. */
+	if (strlen(apps) >= 65535)
+		return -ENAMETOOLONG;
 	copy = kstrdup(apps, GFP_KERNEL);
 	if (!copy)
 		return -ENOMEM;
+	/* Rebuild first: when /data/system/packages.list cannot be read, the rule that was
+	 * in effect stays in effect instead of being replaced by the new list with the old
+	 * bitmap (a `clear` that failed to read would otherwise leave every previous uid
+	 * filtered while reporting the empty list). */
+	rc = priority_rebuild(apps);
+	if (rc) {
+		kfree(copy);
+		return rc;
+	}
 	mutex_lock(&priority_lock);
 	kfree(priority_apps);
 	priority_apps = copy;
 	mutex_unlock(&priority_lock);
-	return priority_rebuild(apps);
+	return 0;
 }
 
 /* KernelSU observer hit (entry stub on ksu_handle_inode_event, fsnotify
@@ -281,6 +310,8 @@ bool susfs_priority_uid_filtered(uid_t uid)
 	if (bitmap)
 		filtered = test_bit(app_id - PRIORITY_UID_MIN, bitmap->bits);
 	rcu_read_unlock();
+	if (filtered)
+		atomic_inc(&priority_hits);
 	return filtered;
 }
 
@@ -330,6 +361,243 @@ static const struct kernel_param_ops priority_filter_ops = {
 
 module_param_cb(priority_filter, &priority_filter_ops, NULL, 0644);
 
+/* ---- /proc/susfs_priority_uid: the rule surface the ABI alone does not give ----
+ * The supercall can only WRITE the list; the module parameter has no .get either, so before
+ * this node there was no way to ask which uids are filtered right now and whether the
+ * rebuild matched anything.  Same contract as /proc/susfs_path: 0777 so DAC answers first
+ * (the node is hidden by sus_path, and a restrictive mode would answer EACCES before that
+ * hook runs), root/su-only through the handler's own gate, and registered in
+ * susfs_self_hide_paths[] so a probe gets ENOENT. */
+static struct proc_dir_entry *priority_uid_node;
+
+/* Copy the current list so formatting and parsing never run under priority_lock. */
+static char *priority_uid_snapshot(void)
+{
+	char *out;
+
+	mutex_lock(&priority_lock);
+	out = kstrdup(priority_apps ? priority_apps : "", GFP_KERNEL);
+	mutex_unlock(&priority_lock);
+	return out;
+}
+
+/* Is @pkg one of the comma-separated tokens of @list? */
+static bool priority_uid_list_has(const char *list, const char *pkg)
+{
+	size_t plen = strlen(pkg);
+	const char *p = list;
+
+	while (*p) {
+		const char *tok;
+
+		while (*p == ',' || *p == ' ' || *p == '\t')
+			p++;
+		if (!*p)
+			break;
+		tok = p;
+		while (*p && *p != ',' && *p != ' ' && *p != '\t')
+			p++;
+		if ((size_t)(p - tok) == plen && !strncmp(tok, pkg, plen))
+			return true;
+	}
+	return false;
+}
+
+/* @list without @pkg; returns a new string (caller frees) or NULL on -ENOMEM. */
+static char *priority_uid_list_del(const char *list, const char *pkg)
+{
+	size_t plen = strlen(pkg), cap = strlen(list) + 1;
+	char *out = kzalloc(cap, GFP_KERNEL);
+	const char *p = list;
+
+	if (!out)
+		return NULL;
+	while (*p) {
+		const char *tok;
+		size_t tok_len, used;
+
+		while (*p == ',' || *p == ' ' || *p == '\t')
+			p++;
+		if (!*p)
+			break;
+		tok = p;
+		while (*p && *p != ',' && *p != ' ' && *p != '\t')
+			p++;
+		tok_len = (size_t)(p - tok);
+		if (tok_len == plen && !strncmp(tok, pkg, plen))
+			continue;
+		used = strlen(out);
+		if (used && used + 1 < cap)
+			out[used++] = ',';
+		if (used + tok_len >= cap)
+			break;
+		memcpy(out + used, tok, tok_len);
+		out[used + tok_len] = 0;
+	}
+	return out;
+}
+
+static int priority_uid_apply_command(const char *val)
+{
+	char *cmd, *arg;
+	int rc;
+
+	cmd = kstrdup(val, GFP_KERNEL);
+	if (!cmd)
+		return -ENOMEM;
+	{
+		size_t n = strlen(cmd);
+
+		while (n && (cmd[n - 1] == '\n' || cmd[n - 1] == '\r' || cmd[n - 1] == ' '))
+			cmd[--n] = 0;
+	}
+
+	if (!strcmp(cmd, "clear")) {
+		rc = susfs_priority_uid_set("");
+		goto out;
+	}
+	if (!strncmp(cmd, "set ", 4)) {
+		arg = cmd + 4;
+		while (*arg == ' ')
+			arg++;
+		rc = susfs_priority_uid_set(arg);
+		goto out;
+	}
+	if (strncmp(cmd, "add ", 4) && strncmp(cmd, "del ", 4)) {
+		rc = -EINVAL;
+		goto out;
+	}
+	arg = cmd + 4;
+	while (*arg == ' ')
+		arg++;
+	/* One package per write: a separator inside the argument would make `add` append a
+	 * token that the next `del` cannot name again. */
+	if (!*arg || strpbrk(arg, ", \t\n")) {
+		rc = -EINVAL;
+		goto out;
+	}
+	{
+		char *cur = priority_uid_snapshot(), *next;
+
+		if (!cur) {
+			rc = -ENOMEM;
+			goto out;
+		}
+		if (cmd[0] == 'a') {
+			if (priority_uid_list_has(cur, arg)) {
+				rc = 0;
+				kfree(cur);
+				goto out;
+			}
+			next = kasprintf(GFP_KERNEL, "%s%s%s", cur, cur[0] ? "," : "", arg);
+		} else {
+			next = priority_uid_list_del(cur, arg);
+		}
+		kfree(cur);
+		if (!next) {
+			rc = -ENOMEM;
+			goto out;
+		}
+		rc = susfs_priority_uid_set(next);
+		kfree(next);
+	}
+out:
+	kfree(cmd);
+	return rc;
+}
+
+static int priority_uid_seq_show(struct seq_file *m, void *v)
+{
+	struct susfs_priority_bitmap *bitmap;
+	int uids[128];
+	int i, listed = 0, shown = 0;
+	char *apps = priority_uid_snapshot();
+
+	seq_printf(m, "# priority_uid_filter: app uid %% 100000 in %d..%d answers -EINVAL\n",
+		   PRIORITY_UID_MIN, PRIORITY_UID_MAX);
+	seq_printf(m, "apps: %s\n", apps && apps[0] ? apps : "(none)");
+	seq_printf(m, "hits: %d\n", atomic_read(&priority_hits));
+
+	/* Collected under RCU and printed outside it: seq_printf may allocate, and the map is
+	 * a plain bitmap, so the walk itself is short. */
+	rcu_read_lock();
+	bitmap = rcu_dereference(priority_bitmap);
+	if (bitmap) {
+		for (i = 0; i < PRIORITY_UID_NUM; i++) {
+			if (!test_bit(i, bitmap->bits))
+				continue;
+			listed++;
+			if (shown < (int)ARRAY_SIZE(uids))
+				uids[shown++] = PRIORITY_UID_MIN + i;
+		}
+	}
+	rcu_read_unlock();
+
+	for (i = 0; i < shown; i++)
+		seq_printf(m, "uid=%d\n", uids[i]);
+	if (listed > shown)
+		seq_printf(m, "(%d more uid(s) not shown)\n", listed - shown);
+	seq_printf(m, "filtered: %d uid(s)\n", listed);
+	seq_puts(m, "# write: add <pkg> | del <pkg> | clear | set <pkg,pkg>\n");
+	kfree(apps);
+	return 0;
+}
+
+static int priority_uid_proc_open(struct inode *inode, struct file *file)
+{
+	/* 0777 node + this check: a restrictive mode would answer EACCES (advertising that
+	 * the node exists) before sus_path could answer ENOENT. */
+	if (!susfs_control_visible())
+		return -ENOENT;
+	return single_open(file, priority_uid_seq_show, NULL);
+}
+
+static ssize_t priority_uid_proc_write(struct file *file, const char __user *buf,
+				       size_t len, loff_t *off)
+{
+	char cmd[512];
+	int rc;
+
+	/* Same reason as the open check: an fd opened before the process dropped
+	 * privileges must not become a way in. */
+	if (!susfs_control_visible())
+		return -ENOENT;
+	if (len == 0)
+		return 0;
+	if (len >= sizeof(cmd))
+		return -EINVAL;
+	if (copy_from_user(cmd, buf, len))
+		return -EFAULT;
+	cmd[len] = '\0';
+
+	rc = priority_uid_apply_command(cmd);
+	if (rc)
+		return rc;
+	return len;
+}
+
+static const struct proc_ops priority_uid_proc_ops = {
+	.proc_open = priority_uid_proc_open,
+	.proc_read = seq_read,
+	.proc_write = priority_uid_proc_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+static void priority_uid_node_create(void)
+{
+	if (!susfs_control_node_allowed()) {
+		SUSFS_LOGI("priority_uid: %s not created (expose_proc=%d lsm=%d)\n",
+			   SUSFS_PRIORITY_UID_NODE, (int)susfs_expose_proc,
+			   (int)sus_path_lsm_active());
+		return;
+	}
+	priority_uid_node = proc_create(SUSFS_PRIORITY_UID_NODE, 0777, NULL,
+					&priority_uid_proc_ops);
+	if (!priority_uid_node)
+		pr_warn("priority_uid: proc_create(%s) failed\n", SUSFS_PRIORITY_UID_NODE);
+}
+
 int susfs_priority_init(void)
 {
 	int err;
@@ -358,6 +626,7 @@ int susfs_priority_uid_init(void)
 
 	INIT_WORK(&priority_rebuild_work, priority_rebuild_work_fn);
 	priority_work_inited = true;
+	priority_uid_node_create();
 
 	/* Follow KernelSU's own package observer: the entry-stub form is PAC-safe
 	 * (the callback starts with paciasp).  Not fatal: without it the list is
@@ -417,6 +686,13 @@ int susfs_priority_uid_init(void)
 void susfs_priority_uid_exit(void)
 {
 	struct susfs_priority_bitmap *bitmap;
+
+	/* Our own node goes down first, while the layer that hides it is still armed: the
+	 * reverse order would expose a 0777 control surface for the duration of the unload. */
+	if (priority_uid_node) {
+		proc_remove(priority_uid_node);
+		priority_uid_node = NULL;
+	}
 
 	if (priority_work_inited) {
 		cancel_work_sync(&priority_rebuild_work);
