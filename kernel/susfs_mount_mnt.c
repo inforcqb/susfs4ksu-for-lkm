@@ -113,12 +113,17 @@ static susfs_syscall_fn_t mm_slots_compat[MM_COUNT];
 static __nocfi noinline long mm_check_or_orig(const struct pt_regs *regs,
 					      int slot, bool compat)
 {
-	susfs_syscall_fn_t orig = READ_ONCE(compat ? mm_slots_compat[slot]
-						  : mm_slots[slot]);
+	susfs_syscall_fn_t orig;
 	const char __user *upath;
 	char *buf;
 	struct path path;
 	long rc;
+
+	/* READ_ONCE needs an lvalue, so the two tables are read one at a time. */
+	if (compat)
+		orig = READ_ONCE(mm_slots_compat[slot]);
+	else
+		orig = READ_ONCE(mm_slots[slot]);
 
 	if (!orig)
 		return -ENOSYS;
