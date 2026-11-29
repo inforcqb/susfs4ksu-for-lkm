@@ -372,8 +372,7 @@ int susfs_priority_uid_init(void)
 		if (cred_addr)
 			priority_ksu_cred = READ_ONCE(*(struct cred **)cred_addr);
 		if (priority_ksu_cred)
-			SUSFS_LOGI("priority_uid: KernelSU ksu_cred resolved
-");
+			SUSFS_LOGI("priority_uid: KernelSU ksu_cred resolved\n");
 	}
 	{
 		unsigned long obs_addr = find_kernel_symbol_exact_any(
