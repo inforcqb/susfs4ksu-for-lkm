@@ -142,8 +142,7 @@ static int priority_build_bitmap(const char *apps, unsigned long *bits)
 		 * does for its ksu_cred; -EINVAL means this kernel's domain name
 		 * differs, in which case the walk falls back to the kernel's answer. */
 		if (set_security_override_from_ctx(new_cred, "u:r:ksu:s0"))
-			pr_warn("priority_uid: SELinux domain override failed
-");
+			pr_warn("priority_uid: SELinux domain override failed\n");
 		old_cred = override_creds(new_cred);
 	}
 
