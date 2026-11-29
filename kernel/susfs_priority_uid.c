@@ -23,6 +23,7 @@
 #include <linux/mm.h>		/* kvmalloc/kvfree (5.10 declares them here) */
 #include <linux/vmalloc.h>
 #include <linux/rcupdate.h>
+#include <linux/security.h>	/* set_security_override_from_ctx() */
 #include <linux/bitops.h>
 #include <linux/uaccess.h>
 #include <linux/string.h>
@@ -134,8 +135,17 @@ static int priority_build_bitmap(const char *apps, unsigned long *bits)
 	 * /data/system/packages.list.  Read under kernel credentials so the
 	 * domain asking for the file is the kernel's own. */
 	new_cred = prepare_kernel_cred(NULL);
-	if (new_cred)
+	if (new_cred) {
+		/* kworker_t cannot read system_data_file (measured EACCES -13), and
+		 * neither can kernel_t: the file is only readable from KernelSU's own
+		 * SELinux domain.  Override the cred's context the same way KernelSU
+		 * does for its ksu_cred; -EINVAL means this kernel's domain name
+		 * differs, in which case the walk falls back to the kernel's answer. */
+		if (set_security_override_from_ctx(new_cred, "u:r:ksu:s0"))
+			pr_warn("priority_uid: SELinux domain override failed
+");
 		old_cred = override_creds(new_cred);
+	}
 
 	f = filp_open("/data/system/packages.list", O_RDONLY, 0);
 	if (IS_ERR(f)) {
