@@ -10,6 +10,11 @@
 
 struct cred;
 
+/* The rule surface, shaped like /proc/susfs_path: `cat` reports the package list and the
+ * uids resolved from it; the write side takes add <pkg> / del <pkg> / clear /
+ * set <pkg,pkg>. */
+#define SUSFS_PRIORITY_UID_NODE "/proc/susfs_priority_uid"
+
 /* ---- data/policy (susfs_priority_uid.c) ---- */
 int susfs_priority_init(void);
 void susfs_priority_exit(void);
