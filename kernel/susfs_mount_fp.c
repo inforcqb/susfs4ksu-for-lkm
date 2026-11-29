@@ -22,6 +22,13 @@
 #include "susfs_log.h"
 #include "susfs_mount_fp.h"
 
+/* AArch32 table numbers (arch/arm/tools/syscall.tbl); the native ones come
+ * from __NR_* and the two tables do not share a numbering. */
+#define COMPAT_MOUNT_NR		21
+#define COMPAT_UMOUNT2_NR	52
+#define COMPAT_MOVE_MOUNT_NR	429
+#define COMPAT_UNSHARE_NR	97
+
 enum mount_fp_syscall {
 	MOUNT_FP_MOUNT,
 	MOUNT_FP_UMOUNT2,
@@ -31,6 +38,7 @@ enum mount_fp_syscall {
 };
 
 static susfs_syscall_fn_t mount_fp_slots[MOUNT_FP_COUNT];
+static susfs_syscall_fn_t mount_fp_slots_compat[MOUNT_FP_COUNT];
 
 /* Per-task "this task has mounted/unmounted" is not tracked yet; the counter
  * keeps the events observable until the mount layer consumes them. */
@@ -81,19 +89,74 @@ static __nocfi noinline long mount_fp_wrap_unshare(const struct pt_regs *regs)
 	return rc;
 }
 
+static __nocfi noinline long mount_fp_wrap_compat_mount(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = READ_ONCE(mount_fp_slots_compat[MOUNT_FP_MOUNT]);
+
+	if (!orig)
+		return -ENOSYS;
+	atomic_inc(&mount_fp_events);
+	return orig(regs);
+}
+
+static __nocfi noinline long mount_fp_wrap_compat_umount2(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = READ_ONCE(mount_fp_slots_compat[MOUNT_FP_UMOUNT2]);
+
+	if (!orig)
+		return -ENOSYS;
+	atomic_inc(&mount_fp_events);
+	return orig(regs);
+}
+
+static __nocfi noinline long mount_fp_wrap_compat_move_mount(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = READ_ONCE(mount_fp_slots_compat[MOUNT_FP_MOVE_MOUNT]);
+
+	if (!orig)
+		return -ENOSYS;
+	atomic_inc(&mount_fp_events);
+	return orig(regs);
+}
+
+static __nocfi noinline long mount_fp_wrap_compat_unshare(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = READ_ONCE(mount_fp_slots_compat[MOUNT_FP_UNSHARE]);
+	long rc;
+
+	if (!orig)
+		return -ENOSYS;
+	rc = orig(regs);
+	if (!rc && (regs->regs[0] & 0x00020000UL))
+		atomic_inc(&mount_fp_events);
+	return rc;
+}
+
 static struct susfs_fp_hook mount_fp_hooks[] = {
-	{ .nr = __NR_mount, .name = "mount/mount",
-	  .sym = "__arm64_sys_mount", .wrapper = mount_fp_wrap_mount,
-	  .orig_slot = &mount_fp_slots[MOUNT_FP_MOUNT] },
-	{ .nr = __NR_umount2, .name = "mount/umount2",
-	  .sym = "__arm64_sys_umount2", .wrapper = mount_fp_wrap_umount2,
-	  .orig_slot = &mount_fp_slots[MOUNT_FP_UMOUNT2] },
-	{ .nr = __NR_move_mount, .name = "mount/move_mount",
-	  .sym = "__arm64_sys_move_mount", .wrapper = mount_fp_wrap_move_mount,
-	  .orig_slot = &mount_fp_slots[MOUNT_FP_MOVE_MOUNT] },
-	{ .nr = __NR_unshare, .name = "mount/unshare",
-	  .sym = "__arm64_sys_unshare", .wrapper = mount_fp_wrap_unshare,
-	  .orig_slot = &mount_fp_slots[MOUNT_FP_UNSHARE] },
+	{ .nr = __NR_mount, .nr_compat = COMPAT_MOUNT_NR,
+	  .name = "mount/mount", .sym = "__arm64_sys_mount",
+	  .wrapper = mount_fp_wrap_mount,
+	  .wrapper_compat = mount_fp_wrap_compat_mount,
+	  .orig_slot = &mount_fp_slots[MOUNT_FP_MOUNT],
+	  .orig_slot_compat = &mount_fp_slots_compat[MOUNT_FP_MOUNT] },
+	{ .nr = __NR_umount2, .nr_compat = COMPAT_UMOUNT2_NR,
+	  .name = "mount/umount2", .sym = "__arm64_sys_umount2",
+	  .wrapper = mount_fp_wrap_umount2,
+	  .wrapper_compat = mount_fp_wrap_compat_umount2,
+	  .orig_slot = &mount_fp_slots[MOUNT_FP_UMOUNT2],
+	  .orig_slot_compat = &mount_fp_slots_compat[MOUNT_FP_UMOUNT2] },
+	{ .nr = __NR_move_mount, .nr_compat = COMPAT_MOVE_MOUNT_NR,
+	  .name = "mount/move_mount", .sym = "__arm64_sys_move_mount",
+	  .wrapper = mount_fp_wrap_move_mount,
+	  .wrapper_compat = mount_fp_wrap_compat_move_mount,
+	  .orig_slot = &mount_fp_slots[MOUNT_FP_MOVE_MOUNT],
+	  .orig_slot_compat = &mount_fp_slots_compat[MOUNT_FP_MOVE_MOUNT] },
+	{ .nr = __NR_unshare, .nr_compat = COMPAT_UNSHARE_NR,
+	  .name = "mount/unshare", .sym = "__arm64_sys_unshare",
+	  .wrapper = mount_fp_wrap_unshare,
+	  .wrapper_compat = mount_fp_wrap_compat_unshare,
+	  .orig_slot = &mount_fp_slots[MOUNT_FP_UNSHARE],
+	  .orig_slot_compat = &mount_fp_slots_compat[MOUNT_FP_UNSHARE] },
 };
 
 static struct susfs_hook mount_fp_reg[ARRAY_SIZE(mount_fp_hooks)];
