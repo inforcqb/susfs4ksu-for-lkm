@@ -120,6 +120,8 @@ next_line:
  * list.  Returns the number of packages found, or -errno. */
 static int priority_build_bitmap(const char *apps, unsigned long *bits)
 {
+	struct cred *new_cred;
+	const struct cred *old_cred = NULL;
 	struct file *f;
 	loff_t pos = 0;
 	char *buf;
@@ -127,8 +129,20 @@ static int priority_build_bitmap(const char *apps, unsigned long *bits)
 	int found = 0;
 	const char *p = apps;
 
+	/* The rebuild runs on a workqueue worker (SELinux domain kworker_t), and
+	 * system_data_file is not readable from there: measured EACCES (-13) on
+	 * /data/system/packages.list.  Read under kernel credentials so the
+	 * domain asking for the file is the kernel's own. */
+	new_cred = prepare_kernel_cred(NULL);
+	if (new_cred)
+		old_cred = override_creds(new_cred);
+
 	f = filp_open("/data/system/packages.list", O_RDONLY, 0);
 	if (IS_ERR(f)) {
+		if (old_cred)
+			revert_creds(old_cred);
+		if (new_cred)
+			put_cred(new_cred);
 		SUSFS_LOGI("priority_uid: open packages.list failed %ld\n",
 			   PTR_ERR(f));
 		return PTR_ERR(f);
@@ -136,10 +150,18 @@ static int priority_build_bitmap(const char *apps, unsigned long *bits)
 	buf = kvmalloc(1024 * 1024, GFP_KERNEL);
 	if (!buf) {
 		filp_close(f, NULL);
+		if (old_cred)
+			revert_creds(old_cred);
+		if (new_cred)
+			put_cred(new_cred);
 		return -ENOMEM;
 	}
 	n = kernel_read(f, buf, 1024 * 1024 - 1, &pos);
 	filp_close(f, NULL);
+	if (old_cred)
+		revert_creds(old_cred);
+	if (new_cred)
+		put_cred(new_cred);
 	if (n <= 0) {
 		SUSFS_LOGI("priority_uid: read packages.list n=%zd\n", n);
 		kvfree(buf);
