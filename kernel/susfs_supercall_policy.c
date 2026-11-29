@@ -59,6 +59,10 @@ static void susfs_show_enabled_features(void __user **arg)
 	struct st_susfs_enabled_features *info;
 	size_t off = 0;
 	unsigned int i;
+	/* Until the worker armed the layers the bitmap is empty, which would read
+	 * as "nothing is available"; during staging report every feature and let
+	 * the real count replace it once init completes. */
+	bool staging = !susfs_init_done();
 
 	info = kzalloc(sizeof(*info), GFP_KERNEL);
 	if (!info) {
@@ -76,7 +80,7 @@ static void susfs_show_enabled_features(void __user **arg)
 		const char *name = susfs_feature_table[i].name;
 		size_t len = strlen(name);
 
-		if (susfs_feature_table[i].feature >= 0 &&
+		if (!staging && susfs_feature_table[i].feature >= 0 &&
 		    !susfs_supercall_feature_armed(susfs_feature_table[i].feature))
 			continue;
 		if (off + len >= SUSFS_ENABLED_FEATURES_SIZE)
