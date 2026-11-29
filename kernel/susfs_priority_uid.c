@@ -592,7 +592,7 @@ static void priority_uid_node_create(void)
 			   (int)sus_path_lsm_active());
 		return;
 	}
-	priority_uid_node = proc_create(SUSFS_PRIORITY_UID_NODE, 0777, NULL,
+	priority_uid_node = proc_create(SUSFS_PRIORITY_UID_NAME, 0777, NULL,
 					&priority_uid_proc_ops);
 	if (!priority_uid_node)
 		pr_warn("priority_uid: proc_create(%s) failed\n", SUSFS_PRIORITY_UID_NODE);
