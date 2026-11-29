@@ -902,66 +902,6 @@
       "layer": "D",
       "phase": 18,
       "budget": 0
-    },
-    "kernel/susfs_selinux_hide.c": {
-      "layer": "F",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_selinux_hide.h": {
-      "layer": "F",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_selinux_ctx.c": {
-      "layer": "P",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_selinux_ctx.h": {
-      "layer": "F",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_priority_uid.c": {
-      "layer": "L",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_priority_hooks.c": {
-      "layer": "P",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_priority_uid.h": {
-      "layer": "F",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_ksu_stub.S": {
-      "layer": "P",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_mount_fp.c": {
-      "layer": "P",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_mount_fp.h": {
-      "layer": "F",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_mount_mnt.c": {
-      "layer": "P",
-      "phase": 14,
-      "budget": 0
-    },
-    "kernel/susfs_mount_mnt.h": {
-      "layer": "F",
-      "phase": 14,
-      "budget": 0
     }
   },
   "header_contract": {
