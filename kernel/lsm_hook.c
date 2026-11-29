@@ -1090,16 +1090,25 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
             hook->head_offset, heads_size, hook->hook_offset);
 
     if (!target) {
-        struct hlist_head *fallback_head =
-            (struct hlist_head *)(heads_addr + hook->head_offset);
+        /* An LTO copy (or a vendor rename) can hide the symbol the slot was asked for.
+         * The list is then identified the same way the insert path does it - by the
+         * SELinux implementation its entries hold - instead of trusting
+         * heads_addr + offsetof(struct security_hook_heads, member).  That trusted
+         * offset used to be dereferenced unchecked: on android12-5.10 the word at that
+         * address is not a hook list, so hlist_entry() produced a non-kernel pointer and
+         * the fault landed inside ksu_lsm_hook (5.10.149 device).  target_name may also
+         * be NULL on purpose: the consumer wants the first entry, not a symbol. */
+        ret = ksu_lsm_hook_head_at(heads_addr, hook, &head);
+        if (ret)
+            goto out_unlock;
 
-        if (!fallback_head->first) {
+        entry = hlist_entry_safe(READ_ONCE(head->first), struct security_hook_list, list);
+        if (!entry) {
             pr_err("lsm_hook: %s has no entries to replace\n",
                     hook->head_name ?: "unknown");
             ret = -ENOENT;
             goto out_unlock;
         }
-        entry = hlist_entry(fallback_head->first, struct security_hook_list, list);
         selected_entry = entry;
         selected_slot = (void **)((char *)entry + hook->hook_offset);
         selected_origin = READ_ONCE(*selected_slot);
