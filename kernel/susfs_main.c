@@ -234,7 +234,10 @@ static const struct {
 static struct work_struct susfs_full_init_work;
 static void susfs_full_init_worker(struct work_struct *work);
 
-static int susfs_load_layer(int id, bool fatal)
+/* __nocfi: the layer init/exit calls go through the table, and the worker now
+ * calls this function directly (previously it was inlined into module_init),
+ * so the indirect-call check moved here.  See the CFI call-site gate. */
+static int __nocfi susfs_load_layer(int id, bool fatal)
 {
     struct susfs_layer *l;
     int ret;
