@@ -50,6 +50,10 @@ static bool ksu_observer_armed;
  * event only says "something under /data/system changed", not which packages
  * are wanted. */
 static char *priority_apps;
+/* KernelSU's own cred (its ksu_cred): the one context that can read
+ * /data/system/packages.list.  Resolved through the any-symbol lookup because
+ * it lives in the kernelsu module. */
+static struct cred *priority_ksu_cred;
 static struct work_struct priority_rebuild_work;
 static bool priority_work_inited;
 
@@ -132,18 +136,18 @@ static int priority_build_bitmap(const char *apps, unsigned long *bits)
 
 	/* The rebuild runs on a workqueue worker (SELinux domain kworker_t), and
 	 * system_data_file is not readable from there: measured EACCES (-13) on
-	 * /data/system/packages.list.  Read under kernel credentials so the
-	 * domain asking for the file is the kernel's own. */
-	new_cred = prepare_kernel_cred(NULL);
-	if (new_cred) {
-		/* kworker_t cannot read system_data_file (measured EACCES -13), and
-		 * neither can kernel_t: the file is only readable from KernelSU's own
-		 * SELinux domain.  Override the cred's context the same way KernelSU
-		 * does for its ksu_cred; -EINVAL means this kernel's domain name
-		 * differs, in which case the walk falls back to the kernel's answer. */
-		if (set_security_override_from_ctx(new_cred, "u:r:ksu:s0"))
-			pr_warn("priority_uid: SELinux domain override failed\n");
-		old_cred = override_creds(new_cred);
+	 * /data/system/packages.list.  Read as KernelSU itself does - its
+	 * ksu_cred is the context the file is readable from; the kernel-cred
+	 * override is the fallback for kernels without that module symbol. */
+	if (priority_ksu_cred) {
+		old_cred = override_creds(priority_ksu_cred);
+	} else {
+		new_cred = prepare_kernel_cred(NULL);
+		if (new_cred) {
+			if (set_security_override_from_ctx(new_cred, "u:r:ksu:s0"))
+				pr_warn("priority_uid: SELinux domain override failed\n");
+			old_cred = override_creds(new_cred);
+		}
 	}
 
 	f = filp_open("/data/system/packages.list", O_RDONLY, 0);
@@ -362,6 +366,15 @@ int susfs_priority_uid_init(void)
 	 * The hook resolver ignores module symbols by design, and this one lives
 	 * in the kernelsu module, so hand its address over through the override
 	 * table (found with the any-symbol lookup). */
+	{
+		void *cred_addr = (void *)find_kernel_symbol_exact_any("ksu_cred");
+
+		if (cred_addr)
+			priority_ksu_cred = READ_ONCE(*(struct cred **)cred_addr);
+		if (priority_ksu_cred)
+			SUSFS_LOGI("priority_uid: KernelSU ksu_cred resolved
+");
+	}
 	{
 		unsigned long obs_addr = find_kernel_symbol_exact_any(
 			"ksu_handle_inode_event");
