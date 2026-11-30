@@ -26,12 +26,6 @@
 #include "susfs_selinux_hide.h"
 #include "susfs_log.h"
 
-/* 6.2 moved the first argument from user_namespace to mnt_idmap. */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
-typedef struct mnt_idmap susfs_lsm_idmap_t;
-#else
-typedef struct user_namespace susfs_lsm_idmap_t;
-#endif
 
 #define SUSFS_SELINUX_HIDE_MIN_UID 10000
 
@@ -88,7 +82,23 @@ static bool susfs_selinux_should_spoof(const char *name, const void *value,
 	return susfs_selinux_is_su_context(value, size);
 }
 
-typedef int (*susfs_lsm_inode_setxattr_fn)(susfs_lsm_idmap_t *idmap,
+#ifndef SUS_XATTR_MNT_ID_DECL
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+#define SUS_XATTR_MNT_ID_DECL	struct mnt_idmap *idmap,
+#define SUS_XATTR_MNT_ID_TYPE	struct mnt_idmap *,
+#define SUS_XATTR_MNT_ID_ARG	idmap,
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+#define SUS_XATTR_MNT_ID_DECL	struct user_namespace *mnt_userns,
+#define SUS_XATTR_MNT_ID_TYPE	struct user_namespace *,
+#define SUS_XATTR_MNT_ID_ARG	mnt_userns,
+#else	/* before idmapped mounts (v5.12) the hook never received an id mapping */
+#define SUS_XATTR_MNT_ID_DECL
+#define SUS_XATTR_MNT_ID_TYPE
+#define SUS_XATTR_MNT_ID_ARG
+#endif
+#endif
+
+typedef int (*susfs_lsm_inode_setxattr_fn)(SUS_XATTR_MNT_ID_DECL
 					   struct dentry *dentry,
 					   const char *name,
 					   const void *value, size_t size,
@@ -102,18 +112,31 @@ typedef int (*susfs_lsm_setprocattr_fn)(const char *name, void *value,
 
 /* The KSU_LSM_HOOK_INIT macros below name the replacements, so declare them
  * first. */
-static int __nocfi susfs_selinux_hide_inode_setxattr(susfs_lsm_idmap_t *idmap,
-						     struct dentry *dentry,
-						     const char *name,
-						     const void *value,
-						     size_t size, int flags);
-static void __nocfi susfs_selinux_hide_inode_post_setxattr(struct dentry *dentry,
-							   const char *name,
-							   const void *value,
-							   size_t size,
-							   int flags);
-static int __nocfi susfs_selinux_hide_setprocattr(const char *name, void *value,
-						  size_t size);
+static noinline int __nocfi
+susfs_selinux_hide_inode_setxattr(SUS_XATTR_MNT_ID_DECL
+				  struct dentry *dentry,
+				  const char *name,
+				  const void *value,
+				  size_t size, int flags);
+static noinline void __nocfi
+susfs_selinux_hide_inode_post_setxattr(struct dentry *dentry,
+				       const char *name,
+				       const void *value,
+				       size_t size,
+				       int flags);
+static noinline int __nocfi
+susfs_selinux_hide_setprocattr(const char *name, void *value,
+			       size_t size);
+
+static_assert(__builtin_types_compatible_p(LSM_HOOK_FN_TYPE(inode_setxattr),
+					   typeof(&susfs_selinux_hide_inode_setxattr)),
+	      "inode_setxattr hook signature mismatch");
+static_assert(__builtin_types_compatible_p(LSM_HOOK_FN_TYPE(inode_post_setxattr),
+					   typeof(&susfs_selinux_hide_inode_post_setxattr)),
+	      "inode_post_setxattr hook signature mismatch");
+static_assert(__builtin_types_compatible_p(LSM_HOOK_FN_TYPE(setprocattr),
+					   typeof(&susfs_selinux_hide_setprocattr)),
+	      "setprocattr hook signature mismatch");
 
 static struct ksu_lsm_hook sh_setxattr =
 	KSU_LSM_HOOK_INIT(inode_setxattr, "selinux_inode_setxattr",
@@ -132,8 +155,9 @@ static struct ksu_lsm_hook sh_setprocattr = {
 	.replacement = (void *)susfs_selinux_hide_setprocattr,
 };
 
-static int __nocfi
-susfs_selinux_hide_inode_setxattr(susfs_lsm_idmap_t *idmap, struct dentry *dentry,
+static noinline int __nocfi
+susfs_selinux_hide_inode_setxattr(SUS_XATTR_MNT_ID_DECL
+				  struct dentry *dentry,
 				  const char *name, const void *value,
 				  size_t size, int flags)
 {
@@ -145,10 +169,10 @@ susfs_selinux_hide_inode_setxattr(susfs_lsm_idmap_t *idmap, struct dentry *dentr
 		 * security_context_to_sid_force + isec update). */
 		return susfs_selinux_ctx_set_inode_sid(dentry, value, size);
 	}
-	return orig ? orig(idmap, dentry, name, value, size, flags) : 0;
+	return orig ? orig(SUS_XATTR_MNT_ID_ARG dentry, name, value, size, flags) : 0;
 }
 
-static void __nocfi
+static noinline void __nocfi
 susfs_selinux_hide_inode_post_setxattr(struct dentry *dentry, const char *name,
 				       const void *value, size_t size, int flags)
 {
@@ -161,7 +185,7 @@ susfs_selinux_hide_inode_post_setxattr(struct dentry *dentry, const char *name,
 		orig(dentry, name, value, size, flags);
 }
 
-static int __nocfi
+static noinline int __nocfi
 susfs_selinux_hide_setprocattr(const char *name, void *value, size_t size)
 {
 	susfs_lsm_setprocattr_fn orig =

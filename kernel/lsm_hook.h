@@ -12,6 +12,10 @@
 #define KSU_LSM_HOOK_HEADS_TYPE struct security_hook_heads
 #endif
 
+#ifndef LSM_HOOK_FN_TYPE
+#define LSM_HOOK_FN_TYPE(member) typeof(((union security_list_options *)0)->member)
+#endif
+
 struct ksu_lsm_hook {
     const char *head_name;
     const char *target_name;
