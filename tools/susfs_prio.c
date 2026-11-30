@@ -170,7 +170,7 @@ void _start_c(long *sp)
 	int argc = (int)sp[0];
 	char **argv = (char **)&sp[1];
 
-	if (argc < 5) {
+	if (argc < 4) {
 		outs("usage: susfs_prio <syscall> <which> <who> [value]\n");
 		outs("       susfs_prio bench <syscall> <which> <who> <iters>\n");
 		sys0(SYS_exit);
