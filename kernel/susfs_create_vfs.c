@@ -25,11 +25,16 @@
 
 #include "symbol_resolver.h"
 #include "susfs_log.h"
+#include "susfs_helpers.h"	/* susfs_ptr_plausible() */
+#include <linux/fcntl.h>	/* AT_FDCWD, for the load-time self-test */
 #include "susfs_create_vfs.h"
 #include "susfs_create_op.h"
 #include "susfs_create_view.h"
 
 static struct filename *(*create_getname_fn)(const char __user *name, int flags, int *empty);
+/* getname_kernel() takes a kernel string: getname_flags() copies from user space, so the
+ * load-time self-test (which has no user buffer to point at) needs this one. */
+static struct filename *(*create_getname_kernel_fn)(const char *name);
 static void (*create_putname_fn)(struct filename *name);
 static struct filename *(*create_filename_parentat_fn)(int dfd, struct filename *name,
                                                        unsigned int flags, struct path *parent,
@@ -61,9 +66,42 @@ static int (*create_vfs_mkdir_fn)(struct inode *dir, struct dentry *dentry,
 #endif
 static bool create_takeover_ready;
 
+static __nocfi noinline int create_parentat(int dfd, struct filename **pname,
+					     struct path *parent, struct qstr *last,
+					     int *type);
+
+/* Call the resolved parentat once on a path that must resolve, and check the two things the
+ * rest of this file assumes: a kernel pointer back, and a filled parent.  Vendor 5.15 kernels
+ * can resolve the symbol to code that answers success without writing *parent (measured:
+ * mnt_want_write(NULL) panic via susfs_create_vfs_lock on 5.15.220).  A failed self-test
+ * disables the take-over at load time instead of waiting for an app's mkdirat to fault. */
+static bool create_parentat_selftest(void)
+{
+	struct filename *name;
+	struct path parent = { };
+	struct qstr last = { };
+	int type = -1;
+	bool ok;
+
+	if (!create_filename_parentat_fn || !create_putname_fn || !create_getname_kernel_fn)
+		return true;		/* cannot test: leave the take-over enabled */
+	name = create_getname_kernel_fn("/");
+	if (IS_ERR_OR_NULL(name))
+		return true;		/* the helper itself is missing, not the kernel wrong */
+	if (create_parentat(AT_FDCWD, &name, &parent, &last, &type))
+		return false;		/* it putname()'d the name itself on failure */
+	ok = parent.mnt && parent.dentry && name;
+	if (parent.mnt && parent.dentry)
+		path_put(&parent);
+	if (name)
+		create_putname_fn(name);
+	return ok;
+}
+
 int susfs_create_vfs_init(void)
 {
 	create_getname_fn = (void *)find_kernel_symbol_exact("getname_flags");
+	create_getname_kernel_fn = (void *)find_kernel_symbol_exact("getname_kernel");
 	create_putname_fn = (void *)find_kernel_symbol_exact("putname");
 	if (!create_getname_fn || !create_putname_fn) {
 		pr_warn("create_gate: missing getname_flags/putname - the create family keeps answering the kernel's own way\n");
@@ -94,6 +132,13 @@ int susfs_create_vfs_init(void)
 			create_filename_parentat_fn, create_lookup_one_qstr_excl_fn,
 			create_lookup_one_len_fn,
 			create_done_path_create_fn, create_vfs_mkdir_fn);
+		return SUSFS_HOOK_INSTALL_FAILED;
+	}
+	if (!create_parentat_selftest()) {
+		pr_warn("create_gate: parentat self-test failed - the resolved %px answers success without filling the parent, so this kernel's parentat is not usable for the take-over; the create family keeps answering the kernel's own way
+",
+			create_filename_parentat_fn);
+		create_takeover_ready = false;
 		return SUSFS_HOOK_INSTALL_FAILED;
 	}
 	SUSFS_LOGI("create_gate: mkdirat takeover armed (path_mkdir=%s)\n",
@@ -186,9 +231,11 @@ static __nocfi noinline int create_parentat(int dfd, struct filename **pname,
 	struct filename *name = create_filename_parentat_fn(dfd, *pname, 0, parent,
 							    last, type, NULL);
 
-	if (IS_ERR(name)) {
+	/* A success that hands back NULL is not a usable name either: IS_ERR() cannot tell
+	 * that apart from success, and the caller would dereference the empty result. */
+	if (IS_ERR_OR_NULL(name)) {
 		*pname = NULL;
-		return PTR_ERR(name);
+		return name ? PTR_ERR(name) : -ENOENT;
 	}
 	*pname = name;
 	return 0;
