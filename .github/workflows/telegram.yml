@@ -1,0 +1,26 @@
+name: Telegram Notify
+
+on:
+  push:
+    branches: [main]        # 你的默认分支叫 master 就改成 master
+  workflow_dispatch:        # 允许手动点按钮触发
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send to Telegram
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          printf '%s\n%s\n%s\n' \
+            "✅ ${GITHUB_REPOSITORY} (${GITHUB_REF_NAME})" \
+            "${COMMIT_MSG:-手动触发}" \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > msg.txt
+          curl -sS --fail-with-body -X POST "https://api.telegram.org/bot$TOKEN/sendMessage" \
+            --data-urlencode "chat_id=$CHAT" \
+            --data-urlencode "text@msg.txt"
+          echo "已发送"
