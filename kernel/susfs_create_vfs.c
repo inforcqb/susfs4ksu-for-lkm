@@ -75,7 +75,7 @@ static __nocfi noinline int create_parentat(int dfd, struct filename **pname,
  * can resolve the symbol to code that answers success without writing *parent (measured:
  * mnt_want_write(NULL) panic via susfs_create_vfs_lock on 5.15.220).  A failed self-test
  * disables the take-over at load time instead of waiting for an app's mkdirat to fault. */
-static bool create_parentat_selftest(void)
+static __nocfi noinline bool create_parentat_selftest(void)
 {
 	struct filename *name;
 	struct path parent = { };
@@ -135,8 +135,7 @@ int susfs_create_vfs_init(void)
 		return SUSFS_HOOK_INSTALL_FAILED;
 	}
 	if (!create_parentat_selftest()) {
-		pr_warn("create_gate: parentat self-test failed - the resolved %px answers success without filling the parent, so this kernel's parentat is not usable for the take-over; the create family keeps answering the kernel's own way
-",
+		pr_warn("create_gate: parentat self-test failed - the resolved %px answers success without filling the parent, so this kernel's parentat is not usable for the take-over; the create family keeps answering the kernel's own way\n",
 			create_filename_parentat_fn);
 		create_takeover_ready = false;
 		return SUSFS_HOOK_INSTALL_FAILED;
