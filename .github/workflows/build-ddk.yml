@@ -1091,3 +1091,102 @@ jobs:
           name: susfs_guard_lkm-module-arm64
           path: dist/module
           if-no-files-found: error
+
+      # The notifier sends the ZIP itself, not the unpacked directory above: a chat is
+      # handed the file that was actually built, and re-zipping the directory would make
+      # the attachment a second, differently-compressed artifact of the same bytes.
+      - name: Upload the packed module for the notifier
+        uses: actions/upload-artifact@v6
+        with:
+          name: susfs_guard_lkm-module-zip
+          path: dist/*.zip
+          if-no-files-found: error
+
+  # The chat gets the ARTIFACT, not a status report: what a device needs is the ZIP, and a
+  # run URL in a text message is something the run page already says better.
+  #
+  # Hence sendDocument, which also dictates the shape of this job: the upload is multipart
+  # and the cloud Bot API caps it at 50 MB (a module ZIP is a few hundred KB).  The cap is
+  # asserted below so an artifact that outgrows it fails with a sentence, not with a bare
+  # HTTP 413 that reads like the token broke.
+  #
+  # `if` is NOT `always()`: a failed module/module-zip job leaves no ZIP, and `needs:`
+  # already skips this job then - success is exactly the wanted condition.  The second
+  # clause is about FORKS: GitHub withholds repository secrets from a fork's pull_request,
+  # so the send would fail with a missing token and paint an external contribution red for
+  # something its author cannot fix.  A same-repo branch's PR does see the secrets, which
+  # is why that case is kept rather than skipping pull_request wholesale.
+  #
+  # The trigger is spelled out in the caption because this workflow answers to push,
+  # pull_request and workflow_dispatch alike, and "which of those made this ZIP" is the
+  # first question when a build lands in a chat.  Every such value arrives through `env:`
+  # and never through `${{ }}` inside `run:` - a branch name is user-controlled, and an
+  # interpolated one would run as shell.
+  telegram:
+    needs: [module-zip]
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the packed module
+        uses: actions/download-artifact@v4
+        with:
+          name: susfs_guard_lkm-module-zip
+          path: dist
+
+      - name: Send the ZIP to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.label }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "::error::TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set for this run"
+            exit 1
+          fi
+
+          file=$(find dist -maxdepth 1 -type f -name '*.zip' -print -quit)
+          [ -n "$file" ] || { echo "::error::no ZIP found in dist/"; exit 1; }
+          size=$(stat -c%s "$file")
+          echo "sending $file ($size bytes)"
+          if [ "$size" -gt 52428800 ]; then
+            echo "::error::$file is $size bytes, over the 50 MB sendDocument ceiling"
+            exit 1
+          fi
+
+          # Which event produced this artifact.
+          case "$EVENT_NAME" in
+            pull_request)  where="PR #$PR_NUMBER  $PR_HEAD → $PR_BASE" ;;
+            push)          where="push  $REF_NAME" ;;
+            workflow_dispatch) where="manual  by $ACTOR" ;;
+            release)       where="release  $REF_NAME" ;;
+            *)             where="$EVENT_NAME" ;;
+          esac
+
+          # HTML escaping, in this order: the ampersand first, then the angle brackets.
+          esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+          # --form-string, not -F, for the text fields: -F parses `;` as an attribute
+          # separator and this caption contains `&amp;` whenever a name needs escaping.
+          curl -sS --fail-with-body -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+            -F "document=@${file}" \
+            --form-string "chat_id=${TELEGRAM_CHAT_ID}" \
+            --form-string "caption=$(printf '<b>susfs_guard_lkm</b>\n%s\n<code>%s</code> by %s\n<a href="%s/%s/actions/runs/%s">run</a>' \
+              "$(esc "$where")" "$(esc "$(basename "$file" .zip)")" "$(esc "$ACTOR")" \
+              "$SERVER" "$REPO" "$RUN_ID")" \
+            --form-string "parse_mode=HTML" \
+            --form-string "disable_notification=true"
+          echo "sent $file"
