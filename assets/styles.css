@@ -1668,6 +1668,25 @@ code {
   transform: translateX(3px);
 }
 
+.faq-community {
+  margin-top: 16px;
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.9;
+  letter-spacing: 0.02em;
+}
+
+.faq-community a {
+  color: var(--cyan-soft);
+  border-bottom: 1px solid rgba(103, 232, 249, 0.28);
+  padding-bottom: 1px;
+}
+
+.faq-community a:hover {
+  border-color: var(--cyan-soft);
+}
+
 .faq-list {
   border-top: 1px solid var(--line);
 }
