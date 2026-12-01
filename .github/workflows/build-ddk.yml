@@ -16,11 +16,15 @@ on:
   # see it until the branch had been pulled in by hand.  This is safe to enable because GitHub runs the
   # BASE branch's copy of the workflow for pull_request events (a fork cannot change what executes),
   # no secret is referenced anywhere in this file, and the privileged container is discarded after the
-  # run.  main and dev only: legacy has no DDK image, and both lines now build the same eight variants.
+  # run.  main, dev and every integration branch: a PR against feat/<version> or fix/<topic> is where a
+  # change is read, and it must be built the same way before it can be merged.  legacy has no DDK image,
+  # and both lines now build the same eight variants.
   pull_request:
     branches:
       - main
       - dev
+      - "feat/*"
+      - "fix/*"
     paths-ignore:
       - "**.md"
       - "**.yaml"
