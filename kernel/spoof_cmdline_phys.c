@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 
+#include "patch_memory.h"	/* ksu_patch_text(): the two pointers live in read-only memory */
 #include "spoof_cmdline_data.h"
 #include "spoof_cmdline_phys.h"
 #include "susfs_core.h"
@@ -55,6 +56,19 @@ static void spoof_retire(char *s)
 	list_add_tail(&r->list, &spoof_cmdline_retired);
 }
 
+/* The two pointers advertise the fake string, and both live in read-only memory
+ * (__ro_after_init): a plain store is a permission fault, measured on a 5.15 kernel as
+ * "Unable to handle kernel write to read-only memory" inside spoof_cmdline_publish.  The
+ * same fixmap write the text patch path uses works for them, and it does not need the page
+ * to become writable. */
+static bool spoof_publish_ptr(char **slot, char *value)
+{
+	if (!ksu_patch_text(slot, &value, sizeof(value), 0))
+		return true;
+	pr_warn("spoof_cmdline: %px is not writable - that file keeps the real string\n", slot);
+	return false;
+}
+
 void spoof_cmdline_publish(char *dup)
 {
 	mutex_lock(&spoof_cmdline_lock);
@@ -66,8 +80,8 @@ void spoof_cmdline_publish(char *dup)
 	}
 
 	spoof_cmdline_live = dup;
-	saved_boot_config = dup;
-	saved_command_line = dup;
+	spoof_publish_ptr(&saved_boot_config, dup);
+	spoof_publish_ptr(&saved_command_line, dup);
 	spoof_cmdline_active = true;
 	mutex_unlock(&spoof_cmdline_lock);
 
@@ -81,8 +95,8 @@ void spoof_cmdline_restore(void)
 
 	mutex_lock(&spoof_cmdline_lock);
 	if (spoof_cmdline_active) {
-		saved_boot_config = spoof_cmdline_orig;
-		saved_command_line = spoof_cmdline_cmdline_orig;
+		spoof_publish_ptr(&saved_boot_config, spoof_cmdline_orig);
+		spoof_publish_ptr(&saved_command_line, spoof_cmdline_cmdline_orig);
 		spoof_cmdline_active = false;
 		spoof_cmdline_orig = NULL;
 		spoof_cmdline_cmdline_orig = NULL;
