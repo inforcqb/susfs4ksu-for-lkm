@@ -3,7 +3,7 @@ name: Telegram Notify
 on:
   push:
     branches: [main]        
-  workflow_dispatch:        # 
+  workflow_dispatch:        
 
 jobs:
   notify:
