@@ -14,6 +14,7 @@ on:
       - 'tools/susfs_uname_view_test.c'
       - 'tools/susfs_hide_view_test.c'
       - 'tools/sus_mount_identity_view_test.c'
+      - 'tools/sus_path_publish_test.c'
       - 'tools/hk_exec_nx_test.c'
       - '.github/workflows/layering.yml'
   pull_request:
@@ -28,6 +29,7 @@ on:
       - 'tools/susfs_uname_view_test.c'
       - 'tools/susfs_hide_view_test.c'
       - 'tools/sus_mount_identity_view_test.c'
+      - 'tools/sus_path_publish_test.c'
       - 'tools/hk_exec_nx_test.c'
       - '.github/workflows/layering.yml'
   workflow_dispatch:
@@ -59,7 +61,7 @@ jobs:
       - name: path, open, kstat, avc, uname, hide and mount identity view host tests
         run: |
           set -e
-          for test in sus_path_view susfs_open_view susfs_kstat_view susfs_avc_view susfs_uname_view susfs_hide_view sus_mount_identity_view; do
+          for test in sus_path_view sus_path_publish susfs_open_view susfs_kstat_view susfs_avc_view susfs_uname_view susfs_hide_view sus_mount_identity_view; do
             cc -std=c11 -Wall -Wextra -Werror -I kernel "tools/${test}_test.c" -o "/tmp/test_${test}"
             "/tmp/test_${test}"
           done

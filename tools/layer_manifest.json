@@ -282,6 +282,13 @@
       "allowed_includes": [],
       "allowed_symbols": []
     },
+    "kernel/sus_path_publish.h": {
+      "layer": "D",
+      "phase": 3,
+      "budget": 0,
+      "allowed_includes": [],
+      "allowed_symbols": []
+    },
     "kernel/sus_path_view.h": {
       "layer": "L",
       "phase": 3,
@@ -912,6 +919,7 @@
       "susfs_helpers.h",
       "susfs_core.h",
       "sus_path.h",
+      "sus_path_publish.h",
       "susfs_dirent.h",
       "susfs_control.h",
       "susfs_hide_syms.h",
