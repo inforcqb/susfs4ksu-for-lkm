@@ -14,6 +14,7 @@ on:
       - 'tools/susfs_uname_view_test.c'
       - 'tools/susfs_hide_view_test.c'
       - 'tools/sus_mount_identity_view_test.c'
+      - 'tools/susfs_create_parentat_test.c'
       - 'tools/hk_exec_nx_test.c'
       - '.github/workflows/layering.yml'
   pull_request:
@@ -28,6 +29,7 @@ on:
       - 'tools/susfs_uname_view_test.c'
       - 'tools/susfs_hide_view_test.c'
       - 'tools/sus_mount_identity_view_test.c'
+      - 'tools/susfs_create_parentat_test.c'
       - 'tools/hk_exec_nx_test.c'
       - '.github/workflows/layering.yml'
   workflow_dispatch:
@@ -56,6 +58,13 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -I kernel tools/susfs_create_view_test.c -o /tmp/test_susfs_create_view
           /tmp/test_susfs_create_view
+      - name: susfs create parentat ABI host tests
+        run: |
+          set -e
+          for legacy in 1 0; do
+            cc -std=c11 -Wall -Wextra -Werror -I kernel -DPARENTAT_TEST_LEGACY="$legacy" tools/susfs_create_parentat_test.c -o "/tmp/test_susfs_create_parentat_${legacy}"
+            "/tmp/test_susfs_create_parentat_${legacy}"
+          done
       - name: path, open, kstat, avc, uname, hide and mount identity view host tests
         run: |
           set -e
