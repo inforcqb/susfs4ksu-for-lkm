@@ -388,6 +388,13 @@
       "allowed_includes": [],
       "allowed_symbols": []
     },
+    "kernel/susfs_create_parentat.h": {
+      "layer": "P",
+      "phase": 2,
+      "budget": 0,
+      "allowed_includes": [],
+      "allowed_symbols": []
+    },
     "kernel/susfs_create_vfs.h": {
       "layer": "P",
       "phase": 7,
@@ -984,6 +991,7 @@
       "susfs_avc_spoof.h",
       "susfs_supercall.h",
       "susfs_create_gate.h",
+      "susfs_create_parentat.h",
       "susfs_log.h",
       "susfs_opath.h",
       "susfs_or_entry.h",
