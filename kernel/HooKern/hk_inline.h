@@ -61,6 +61,15 @@ int hk_inline_hook(struct hk_inline *h, const char *sym,
 		   const char *wrapper_sym);
 
 /*
+ * same as hk_inline_hook(), but the detour starts at symbol+offset (4-aligned, inside the
+ * patch window) instead of at the entry.  A kprobe owns the first instruction of its target
+ * and returns to entry+4 after its single step, so a hook that has to share the entry starts
+ * there; the byte the kprobe owns is never written.
+ */
+int hk_inline_hook_offset(struct hk_inline *h, const char *sym,
+			  const char *wrapper_sym, unsigned int offset);
+
+/*
  * entry-stub form: the detour jumps to a caller-supplied assembly stub instead of a
  * C wrapper, and *tramp_out receives the trampoline address the stub must jump to on
  * its allow path.  The stub runs with the target's SP and LR untouched, so a target

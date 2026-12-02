@@ -1159,10 +1159,23 @@ err_free:
 __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
 			   const char *wrapper_sym)
 {
+	return hk_inline_hook_offset(h, sym, wrapper_sym, 0);
+}
+
+/*
+ * Install the detour at symbol+offset instead of at the symbol's entry.  Used where the
+ * first instruction is already owned by someone else (a kprobe's BRK): the kprobe single
+ * steps the original instruction and returns to entry+4, so the detour has to start there.
+ * The window, the trampoline and the restore all move with it, and nothing overlaps the
+ * byte a kprobe owns.
+ */
+__nocfi int hk_inline_hook_offset(struct hk_inline *h, const char *sym,
+				  const char *wrapper_sym, unsigned int offset)
+{
 	unsigned long addr = 0, raw, wrapper;
 	int ret;
 
-	if (!h || !sym || !wrapper_sym)
+	if (!h || !sym || !wrapper_sym || (offset & 3) || offset >= HK_INLINE_PATCH_LEN)
 		return -EINVAL;
 
 	raw = hk_resolve(sym);
@@ -1181,7 +1194,9 @@ __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
 		pr_warn("[lkmhook] inline resolve %s failed %d\n", sym, ret);
 		return -ENODATA;
 	}
-	pr_info("[lkmhook] inline %s raw=0x%lx resolved=0x%lx\n", sym, raw, addr);
+	addr += offset;
+	pr_info("[lkmhook] inline %s raw=0x%lx resolved=0x%lx offset=%u\n",
+		sym, raw, addr, offset);
 	ret = hk_inline_own(h, sym, addr, HK_INLINE_PATCH_LEN);
 	if (ret)
 		return ret;

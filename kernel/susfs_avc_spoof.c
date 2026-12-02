@@ -31,12 +31,31 @@ module_param_string(avc_su_ctx, avc_su_ctx, sizeof(avc_su_ctx), 0644);
 module_param_string(avc_priv_app_ctx, avc_priv_app_ctx,
 		    sizeof(avc_priv_app_ctx), 0644);
 
+static int susfs_avc_on_kprobe_conflict(struct susfs_hook *hook);
+
 static struct susfs_hook susfs_avc_hook = {
 	.owner = "avc_spoof",
 	.name = "slow_avc_audit",
 	.target = SUSFS_HOOK_TARGET_AVC_AUDIT,
 	.pre = susfs_avc_pre_consumer,
+	.on_kprobe_conflict = susfs_avc_on_kprobe_conflict,
 };
+
+/* SukiSU's avc_spoof kprobes slow_avc_audit, so its BRK owns the first instruction.  The kprobe
+ * single steps the original instruction and returns to entry+4, so the detour is installed there:
+ * both mechanisms run and neither rewrites the byte the other owns.  Without this handler the
+ * centre would answer SUSFS_HOOK_ERR_KPROBE and leave avc spoof off. */
+static int susfs_avc_on_kprobe_conflict(struct susfs_hook *hook)
+{
+	int rc;
+
+	SUSFS_LOGI("susfs_avc_spoof: slow_avc_audit entry carries a kprobe BRK - installing the detour at +4\n");
+	rc = susfs_hook_register_offset(hook, 4);
+	if (rc)
+		pr_warn("avc_spoof: cannot sit after the BRK (%d); avc spoof stays off, the rest of the module is unaffected\n",
+			rc);
+	return rc;
+}
 
 static int avc_proc_show(struct seq_file *m, void *v)
 {

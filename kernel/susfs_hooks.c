@@ -418,7 +418,8 @@ static bool avc_entry_is_kprobed(void)
 	return (insn & 0xffe0001fU) == 0xd4200000U;
 }
 
-static int install_inline(struct hook_target *t, struct susfs_hook *h)
+static int install_inline(struct hook_target *t, struct susfs_hook *h,
+			  unsigned int offset)
 {
 	int rc;
 
@@ -490,15 +491,15 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		t->installed = true;
 		return SUSFS_HOOK_OK;
 	}
-	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT && avc_entry_is_kprobed()) {
-		pr_warn("susfs_avc_spoof: slow_avc_audit is already kprobe'd (SukiSU avc_spoof?) - refusing a second mechanism on the same entry\n");
-		return SUSFS_HOOK_INSTALL_FAILED;
-	}
 	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT)
 		susfs_hook_override(t->wrapper, (unsigned long)avc_wrapper);
 	else if (t->slot == SUSFS_HOOK_INODE_PERMISSION)
 		susfs_hook_override(t->wrapper, (unsigned long)inode_perm_wrapper);
-	rc = hk_inline_hook(&t->inline_hook, t->symbol, t->wrapper);
+	if (offset)
+		rc = hk_inline_hook_offset(&t->inline_hook, t->symbol, t->wrapper,
+					   offset);
+	else
+		rc = hk_inline_hook(&t->inline_hook, t->symbol, t->wrapper);
 	if (rc)
 		return SUSFS_HOOK_INSTALL_FAILED;
 	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT)
@@ -805,7 +806,21 @@ int susfs_hook_register(struct susfs_hook *hook)
 		mutex_unlock(&susfs_hooks_lock);
 		return rc;
 	}
-	rc = install_inline(t, hook);
+	/* Another module's kprobe owns this entry (SukiSU's avc_spoof kprobes slow_avc_audit).
+	 * A second mechanism there is the RCU stall, so there is no kprobe fallback: the
+	 * feature's handler decides (susfs_hook_register_offset) or the conflict is an error. */
+	if (hook->target == SUSFS_HOOK_TARGET_AVC_AUDIT && avc_entry_is_kprobed()) {
+		int handled;
+
+		remove_consumer(t, hook);
+		mutex_unlock(&susfs_hooks_lock);
+		pr_warn("susfs_hooks: %s entry carries a kprobe BRK\n", t->symbol);
+		if (!hook->on_kprobe_conflict)
+			return SUSFS_HOOK_ERR_KPROBE;
+		handled = hook->on_kprobe_conflict(hook);
+		return handled ? SUSFS_HOOK_ERR_KPROBE : SUSFS_HOOK_FALLBACK;
+	}
+	rc = install_inline(t, hook, 0);
 	if (rc == SUSFS_HOOK_OK) {
 		/* Report where it landed: the feature reads this to log the
 		 * backend and to pick its own path (uname inline vs kretprobe). */
@@ -826,6 +841,45 @@ int susfs_hook_register(struct susfs_hook *hook)
 		return SUSFS_HOOK_FALLBACK;
 	remove_consumer(t, hook);
 	return SUSFS_HOOK_INSTALL_FAILED;
+}
+
+/*
+ * The caller's answer to SUSFS_HOOK_ERR_KPROBE: put the detour after the BRK.  Inline only -
+ * a kprobe here would be the second mechanism the error is about - and never a fallback.
+ */
+int susfs_hook_register_offset(struct susfs_hook *hook, unsigned int offset)
+{
+	struct hook_target *t;
+	int rc;
+
+	if (!hook || (unsigned int)hook->target >= SUSFS_HOOK_TARGET_COUNT)
+		return -EINVAL;
+	if (!offset || (offset & 3) || offset >= 20)
+		return -EINVAL;
+
+	hook->installed = false;
+	hook->probe_mask = 0;
+	hook->backend = SUSFS_HOOK_BACKEND_NONE;
+	t = target_of(hook->target);
+	if (!t)
+		return -EINVAL;
+
+	mutex_lock(&susfs_hooks_lock);
+	if (t->installed) {
+		rc = -EBUSY;
+	} else {
+		rc = add_consumer(t, hook);
+		if (!rc) {
+			rc = install_inline(t, hook, offset);
+			if (rc != SUSFS_HOOK_OK)
+				remove_consumer(t, hook);
+		}
+	}
+	mutex_unlock(&susfs_hooks_lock);
+	if (rc != SUSFS_HOOK_OK)
+		return rc < 0 ? rc : -EADDRINUSE;
+	hook->backend = SUSFS_HOOK_BACKEND_INLINE;
+	return SUSFS_HOOK_OK;
 }
 
 int susfs_hook_register_assign(struct susfs_hook *hook,
@@ -888,7 +942,7 @@ int susfs_hook_register_assign(struct susfs_hook *hook,
 		return rc;
 	}
 	if (backend == SUSFS_HOOK_BACKEND_INLINE)
-		rc = install_inline(t, hook);
+		rc = install_inline(t, hook, 0);
 	else if (backend == SUSFS_HOOK_BACKEND_KPROBE)
 		rc = install_kprobe(t, hook);
 	else if (backend == SUSFS_HOOK_BACKEND_TABLE)

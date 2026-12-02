@@ -149,6 +149,15 @@ struct susfs_hook {
 	struct seq_operations *seq_op;
 	void *seq_wrap;
 	void *seq_orig;
+	/* Entry conflicts: the target's first instruction belongs to another
+	 * module's kprobe (its BRK).  The centre never falls back to a kprobe
+	 * there, because two mechanisms on one entry is the RCU stall; it asks
+	 * this handler instead.  Called with no centre lock held, so it may
+	 * call susfs_hook_register_offset() to sit after the BRK.  Return 0
+	 * when handled (the install reports SUSFS_HOOK_FALLBACK) or a negative
+	 * errno to leave the conflict unresolved.  A NULL handler turns the
+	 * conflict into SUSFS_HOOK_ERR_KPROBE. */
+	int (*on_kprobe_conflict)(struct susfs_hook *hook);
 	/* Filled by the centre. */
 	enum susfs_hook_backend backend;
 	bool installed;
@@ -162,21 +171,34 @@ struct susfs_hook {
  *   - a target is installed once, later consumers only join its dispatch list;
  *   - returns SUSFS_HOOK_OK (0)       installed with the preferred backend;
  *   - returns SUSFS_HOOK_FALLBACK (1) installed, but a fallback backend was used;
+ *   - returns SUSFS_HOOK_ERR_KPROBE (-EADDRINUSE) another module's kprobe already owns
+ *     this entry (its BRK is the first instruction).  Nothing was installed and nothing
+ *     will fall back to a kprobe: two mechanisms on one entry is the RCU stall reported
+ *     with SukiSU's avc_spoof.  The caller decides - see susfs_hook_register_offset();
  *   - returns SUSFS_HOOK_INSTALL_FAILED (-225) nothing installed.
  *
  * susfs_hook_register_assign():
  *   - uses exactly the requested backend, never falls back;
  *   - returns SUSFS_HOOK_OK (0) or SUSFS_HOOK_INSTALL_FAILED (-225).
  *
+ * susfs_hook_register_offset():
+ *   - inline only, detour at symbol+offset (4 aligned) instead of at the entry, for a
+ *     caller that answered SUSFS_HOOK_ERR_KPROBE and wants to sit after the BRK;
+ *   - never falls back; returns 0 or a negative errno.
+ *
  * Both are idempotent for an already-installed target with the same consumer:
  * the duplicate registration returns the status of the existing install.
  */
+#define SUSFS_HOOK_ERR_KPROBE		(-EADDRINUSE)
+
 int susfs_hooks_init(void);
 void susfs_hooks_exit(void);
 
 int susfs_hook_register(struct susfs_hook *hook);
 int susfs_hook_register_assign(struct susfs_hook *hook,
 			       enum susfs_hook_backend backend);
+
+int susfs_hook_register_offset(struct susfs_hook *hook, unsigned int offset);
 
 /* Remove one consumer; the last one tears the target down. */
 void susfs_hook_unregister(struct susfs_hook *hook);

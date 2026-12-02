@@ -65,6 +65,13 @@ static int susfs_avc_register_locked(struct susfs_hook *hook)
 		return -EOPNOTSUPP;
 	}
 	rc = susfs_hook_register(hook);
+	if (rc == SUSFS_HOOK_ERR_KPROBE) {
+		/* The entry is another module's kprobe and the post-BRK install did not happen
+		 * (the feature's on_kprobe_conflict handler ran and failed, or none is set):
+		 * avc spoof stays off, the rest of the module keeps working. */
+		pr_warn("avc_spoof: slow_avc_audit is owned by a kprobe and cannot be shared - avc spoof stays off\n");
+		return rc;
+	}
 	if (rc < 0)
 		return rc;
 	susfs_avc_registered = true;
