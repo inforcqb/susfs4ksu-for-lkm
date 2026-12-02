@@ -446,8 +446,13 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h,
 		t->installed = true;
 		return SUSFS_HOOK_OK;
 	}
-	if (!susfs_hook_engine_active() || t->slot < 0 ||
-	    !susfs_hook_slot_enabled((enum susfs_hook_slot)t->slot))
+	if (!susfs_hook_engine_active() || t->slot < 0)
+		return SUSFS_HOOK_INSTALL_FAILED;
+	/* The map bit is the loader's proof that this symbol is reachable, which the ordinary
+	 * install needs.  The offset form is only reached after a kprobe BRK was read out of the
+	 * very same symbol, and that BRK is that proof: requiring the bit again kept the post-BRK
+	 * install from ever running on a kernel whose probe run had not armed this slot. */
+	if (!offset && !susfs_hook_slot_enabled((enum susfs_hook_slot)t->slot))
 		return SUSFS_HOOK_INSTALL_FAILED;
 	if (t->slot == SUSFS_HOOK_VFS_OPEN) {
 		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
