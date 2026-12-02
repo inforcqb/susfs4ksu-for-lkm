@@ -400,6 +400,14 @@ static void remove_consumer(struct hook_target *t, struct susfs_hook *hook)
 extern void susfs_uname_stub(void);
 extern unsigned long susfs_uname_tramp;
 
+/* The feature's on_kprobe_conflict() is an indirect call through the hook struct; like every
+ * other one it lives in a __nocfi function (see the CFI gate in CI, and the 5.15 panic it was
+ * written for).  It runs with no centre lock held: its handler installs elsewhere. */
+static __nocfi noinline int susfs_hook_run_conflict_handler(struct susfs_hook *hook)
+{
+	return hook->on_kprobe_conflict(hook);
+}
+
 /* slow_avc_audit is exactly the symbol SukiSU's avc_spoof kprobes.  A kprobe replaces the first
  * instruction with BRK; an inline hook installed afterwards copies that BRK into its trampoline,
  * so every call enters the BRK handler, replays the trampoline, and lands on the patched entry
@@ -817,7 +825,7 @@ int susfs_hook_register(struct susfs_hook *hook)
 		pr_warn("susfs_hooks: %s entry carries a kprobe BRK\n", t->symbol);
 		if (!hook->on_kprobe_conflict)
 			return SUSFS_HOOK_ERR_KPROBE;
-		handled = hook->on_kprobe_conflict(hook);
+		handled = susfs_hook_run_conflict_handler(hook);
 		return handled ? SUSFS_HOOK_ERR_KPROBE : SUSFS_HOOK_FALLBACK;
 	}
 	rc = install_inline(t, hook, 0);
