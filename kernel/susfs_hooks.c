@@ -25,12 +25,14 @@
 #include <linux/fs.h>
 #include <linux/kprobes.h>
 #include <linux/seq_file.h>
+#include <linux/uaccess.h>	/* copy_from_kernel_nofault(), for the entry check below */
 #include <linux/mutex.h>
 #include <linux/string.h>
 #include "susfs_hooks.h"
 #include "susfs_hook_engine.h"
 #include "susfs_fp_hook.h"
 #include "susfs_kprobe.h"
+#include "symbol_resolver.h"
 #include "susfs_log.h"
 #include "patch_memory.h"
 #include "lsm_hook.h"
@@ -398,6 +400,24 @@ static void remove_consumer(struct hook_target *t, struct susfs_hook *hook)
 extern void susfs_uname_stub(void);
 extern unsigned long susfs_uname_tramp;
 
+/* slow_avc_audit is exactly the symbol SukiSU's avc_spoof kprobes.  A kprobe replaces the first
+ * instruction with BRK; an inline hook installed afterwards copies that BRK into its trampoline,
+ * so every call enters the BRK handler, replays the trampoline, and lands on the patched entry
+ * again - the CPU never leaves it and RCU stalls (reported with both features enabled).  Reading
+ * the entry first is the only portable way to tell: BRK means someone else owns it. */
+static bool avc_entry_is_kprobed(void)
+{
+	unsigned long addr = find_kernel_symbol_exact("slow_avc_audit");
+	u32 insn;
+
+	if (!addr)
+		return false;
+	if (copy_from_kernel_nofault(&insn, (void *)addr, sizeof(insn)))
+		return false;
+	/* arm64 BRK #imm16: 1101 0100 001 imm16 101, immediate in bits 5..20. */
+	return (insn & 0xffe0001fU) == 0xd4200000U;
+}
+
 static int install_inline(struct hook_target *t, struct susfs_hook *h)
 {
 	int rc;
@@ -469,6 +489,10 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		t->backend = BACKEND_INLINE;
 		t->installed = true;
 		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT && avc_entry_is_kprobed()) {
+		pr_warn("susfs_avc_spoof: slow_avc_audit is already kprobe'd (SukiSU avc_spoof?) - refusing a second mechanism on the same entry\n");
+		return SUSFS_HOOK_INSTALL_FAILED;
 	}
 	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT)
 		susfs_hook_override(t->wrapper, (unsigned long)avc_wrapper);
@@ -788,6 +812,13 @@ int susfs_hook_register(struct susfs_hook *hook)
 		hook->backend = SUSFS_HOOK_BACKEND_INLINE;
 		mutex_unlock(&susfs_hooks_lock);
 		return rc;
+	}
+	/* A kprobe on slow_avc_audit is exactly the mechanism the inline install above refused to
+	 * share; falling back to one would put two of them back on the same entry (the RCU stall). */
+	if (hook->target == SUSFS_HOOK_TARGET_AVC_AUDIT) {
+		remove_consumer(t, hook);
+		mutex_unlock(&susfs_hooks_lock);
+		return SUSFS_HOOK_INSTALL_FAILED;
 	}
 	rc = install_kprobe(t, hook);
 	mutex_unlock(&susfs_hooks_lock);
