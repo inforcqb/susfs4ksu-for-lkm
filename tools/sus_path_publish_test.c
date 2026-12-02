@@ -31,6 +31,7 @@ struct fake_inode {
 enum ev_kind {
 	EV_RESTORE_MODE,
 	EV_UNLOCK_VISIBLE,
+	EV_SYNC_RCU,
 	EV_RESTORE_IOP,
 	EV_IPUT,
 	EV_RELAX_MODE,
@@ -64,6 +65,7 @@ struct test_table {
 	int n_pending;
 	unsigned int max_entries;
 	uint64_t key_gen[SUS_PATH_KEY_GEN_BUCKETS];
+	unsigned int gp_count;
 	bool stopping;
 	bool watch_fail;
 	struct ev_rec events[EV_CAP];
@@ -201,29 +203,55 @@ static bool model_inode_retiring(const struct test_table *t, const struct fake_i
 	return false;
 }
 
-static void model_finish_retiring_idx(struct test_table *t, size_t idx)
-{
-	struct test_entry *e = &t->entries[idx];
-
-	if (!e->retiring)
-		return;
-	if (e->inode) {
-		model_restore_iop(t, e);
-		e->inode->refcount--;
-		assert(e->inode->refcount >= 0);
-		ev_push(t, EV_IPUT, e->inode->id);
-	}
-	e->retiring = false;
-}
-
-static void model_finish_all_retiring(struct test_table *t)
+static bool model_releases_pending(const struct test_table *t, unsigned int sb_id)
 {
 	size_t i;
 
 	for (i = 0; i < t->len; i++) {
-		if (t->entries[i].retiring)
-			model_finish_retiring_idx(t, i);
+		if (!t->entries[i].retiring)
+			continue;
+		if (sb_id == 0 || t->entries[i].sb_id == sb_id)
+			return true;
 	}
+	return false;
+}
+
+static void model_finish_batch(struct test_table *t, const size_t *indices, size_t n)
+{
+	size_t i;
+
+	if (n == 0)
+		return;
+	t->gp_count++;
+	ev_push(t, EV_SYNC_RCU, 0);
+	for (i = 0; i < n; i++) {
+		struct test_entry *e = &t->entries[indices[i]];
+
+		if (!e->retiring)
+			continue;
+		if (e->inode) {
+			model_restore_iop(t, e);
+			e->inode->refcount--;
+			assert(e->inode->refcount >= 0);
+			ev_push(t, EV_IPUT, e->inode->id);
+		}
+		e->retiring = false;
+	}
+}
+
+static void model_finish_all_retiring(struct test_table *t)
+{
+	size_t *indices;
+	size_t i, n = 0;
+
+	indices = calloc(t->len + 1, sizeof(*indices));
+	assert(indices != NULL);
+	for (i = 0; i < t->len; i++) {
+		if (t->entries[i].retiring)
+			indices[n++] = i;
+	}
+	model_finish_batch(t, indices, n);
+	free(indices);
 }
 
 static void table_check_invariants(const struct test_table *t)
@@ -375,8 +403,7 @@ static int table_publish_gen(struct test_table *t, const char *raw_path,
 			if (sus_path_publish_should_retire(plan.action, in != NULL,
 							   self_protect, &info)) {
 				cur->alive = false;
-				if (cur->inode)
-					cur->retiring = true;
+				cur->retiring = true; /* both resolved and pending track retiring for RCU GP */
 				assert(n_doomed < plan.retire_total);
 				doomed_idx[n_doomed++] = i;
 			}
@@ -387,7 +414,7 @@ static int table_publish_gen(struct test_table *t, const char *raw_path,
 			model_restore_mode(t, &t->entries[doomed_idx[i]]);
 	}
 
-	if (plan.action == SUS_PATH_PUB_INSERT) {
+	if (plan.action == SUS_PATH_PUB_INSERT || plan.action == SUS_PATH_PUB_PROMOTE_SLOT) {
 		size_t idx = t->len++;
 		struct test_entry *e;
 
@@ -404,15 +431,6 @@ static int table_publish_gen(struct test_table *t, const char *raw_path,
 			model_relax(t, e);
 			model_arm_iop(t, e);
 		}
-	} else if (plan.action == SUS_PATH_PUB_PROMOTE_SLOT) {
-		struct test_entry *slot = &t->entries[(size_t)target_slot_idx];
-
-		assert(slot->alive && !slot->inode);
-		slot->inode = in;
-		slot->sb_id = in->sb_id;
-		in->refcount++;
-		model_relax(t, slot);
-		model_arm_iop(t, slot);
 	}
 
 	if (!self_protect)
@@ -423,13 +441,61 @@ static int table_publish_gen(struct test_table *t, const char *raw_path,
 	t->n_pending += plan.pending_delta;
 	ev_push(t, EV_UNLOCK_VISIBLE, in ? in->id : 0);
 
-	if (!defer_finish) {
-		for (i = 0; i < n_doomed; i++)
-			model_finish_retiring_idx(t, doomed_idx[i]);
-	}
+	if (!defer_finish && n_doomed > 0)
+		model_finish_batch(t, doomed_idx, n_doomed);
 
 	free(doomed_idx);
 	return (plan.action == SUS_PATH_PUB_KEEP_EXISTING) ? 1 : 0;
+}
+
+enum test_owner_filter {
+	TEST_OWNER_ALL = 0,
+	TEST_OWNER_ORDINARY,
+	TEST_OWNER_SELF,
+};
+
+static unsigned int table_release_batch(struct test_table *t, unsigned int sb_id,
+					const char *path,
+					enum test_owner_filter filter,
+					bool defer_finish)
+{
+	size_t *doomed_idx;
+	size_t i, n_doomed = 0;
+	unsigned int removed_user = 0;
+	int removed_pending = 0;
+
+	doomed_idx = calloc(t->len + 1, sizeof(*doomed_idx));
+	assert(doomed_idx != NULL);
+	for (i = 0; i < t->len; i++) {
+		struct test_entry *e = &t->entries[i];
+
+		if (!e->alive)
+			continue;
+		if ((sb_id && e->sb_id != sb_id) ||
+		    (path && strcmp(e->path, path) != 0) ||
+		    (filter == TEST_OWNER_ORDINARY && e->self_protect) ||
+		    (filter == TEST_OWNER_SELF && !e->self_protect))
+			continue;
+		e->alive = false;
+		e->retiring = true;
+		model_restore_mode(t, e);
+		if (!e->self_protect) {
+			t->key_gen[sus_path_key_bucket(e->path)]++;
+			removed_user++;
+		}
+		if (!e->inode)
+			removed_pending++;
+		doomed_idx[n_doomed++] = i;
+	}
+	if (n_doomed > 0) {
+		t->total_count -= (unsigned int)n_doomed;
+		t->user_count -= removed_user;
+		t->n_pending -= removed_pending;
+		if (!defer_finish)
+			model_finish_batch(t, doomed_idx, n_doomed);
+	}
+	free(doomed_idx);
+	return (unsigned int)n_doomed;
 }
 
 static int table_publish(struct test_table *t, const char *raw_path,
@@ -854,21 +920,28 @@ static void test_aba_ordering_mode_and_failures(void)
 	assert(table_publish(&t, "/other", &i1, false, slot, false, NULL) == -11);
 	assert(t.entries[slot].alive && !t.entries[slot].inode);
 
-	/* Direct add A again (P -> I1) MUST wait for old RESTORE_IOP(I1) + IPUT(I1)
+	/* Direct add A again (P -> I1) MUST wait for EV_SYNC_RCU -> RESTORE_IOP(I1) -> IPUT(I1)
 	 * BEFORE running new ARM_IOP(I1). */
 	assert(table_publish(&t, "/p", &i1, false, -1, false, &plan) == 0);
-	for (k = 0; k < t.ev_len; k++) {
-		if (t.events[k].inode_id != 1)
-			continue;
-		if (t.events[k].kind == EV_RESTORE_IOP)
-			idx_restore_iop = k;
-		else if (t.events[k].kind == EV_IPUT)
-			idx_iput = k;
-		else if (t.events[k].kind == EV_ARM_IOP)
-			idx_rearm = k;
+	{
+		size_t idx_sync_rcu = 999;
+
+		for (k = 0; k < t.ev_len; k++) {
+			if (t.events[k].kind == EV_SYNC_RCU && idx_sync_rcu == 999)
+				idx_sync_rcu = k;
+			if (t.events[k].inode_id != 1)
+				continue;
+			if (t.events[k].kind == EV_RESTORE_IOP)
+				idx_restore_iop = k;
+			else if (t.events[k].kind == EV_IPUT)
+				idx_iput = k;
+			else if (t.events[k].kind == EV_ARM_IOP)
+				idx_rearm = k;
+		}
+		assert(idx_sync_rcu < idx_restore_iop);
+		assert(idx_restore_iop < idx_iput);
+		assert(idx_iput < idx_rearm);
 	}
-	assert(idx_restore_iop < idx_iput);
-	assert(idx_iput < idx_rearm);
 	assert(i1.refcount == 1 && i1.iop_armed && i1.mode == 0104777);
 	assert(i2.refcount == 0 && !i2.iop_armed && i2.mode == 0100644);
 
@@ -978,6 +1051,136 @@ static void test_path_normalization(void)
 	assert(sus_path_normalize_key(p256_slash, buf, sizeof(buf), &len) == SUS_PATH_NORM_TOO_LONG);
 }
 
+/* Group 7: Batch retirement (0 / 1 / 8,192), single RCU GP per non-empty batch,
+ * mixed owners/sb isolation, and pending-only retiring visibility to exit vs sb_release. */
+static void test_batch_retirement_and_rcu_gp(void)
+{
+	struct test_table t;
+	struct fake_inode *pool;
+	struct fake_inode s1_ord, s1_self, s2_ord;
+	unsigned int k, gp_before;
+
+	/* Empty batch pays 0 synchronize_rcu(). */
+	table_init(&t, 32);
+	assert(table_release_batch(&t, 0, NULL, TEST_OWNER_ORDINARY, false) == 0);
+	assert(t.gp_count == 0);
+
+	/* Single-entry batch pays exactly 1 synchronize_rcu(). */
+	inode_init(&s1_ord, 1, 10, 0100600);
+	assert(table_publish(&t, "/one", &s1_ord, false, -1, false, NULL) == 0);
+	assert(table_release_batch(&t, 0, "/one", TEST_OWNER_ORDINARY, false) == 1);
+	assert(t.gp_count == 1 && t.total_count == 0 && s1_ord.refcount == 0 && s1_ord.mode == 0100600);
+	table_free(&t);
+
+	/* Mixed sb + mixed owner + pending-only retiring checks. */
+	table_init(&t, 32);
+	inode_init(&s1_ord, 10, 1, 0100600);
+	inode_init(&s1_self, 11, 1, 0100777);
+	inode_init(&s2_ord, 12, 2, 0100644);
+	assert(table_publish(&t, "/sb1/ord", &s1_ord, false, -1, false, NULL) == 0);
+	assert(table_publish(&t, "/sb1/self", &s1_self, true, -1, false, NULL) == 0);
+	assert(table_publish(&t, "/sb2/ord", &s2_ord, false, -1, false, NULL) == 0);
+	assert(table_publish(&t, "/pend_only", NULL, false, -1, false, NULL) == 0);
+	assert(t.total_count == 4 && t.user_count == 3 && t.n_pending == 1);
+
+	/* Deferred pending-only detach: exit (sb=0) MUST wait, unrelated sb_release (sb=1/2) MUST NOT! */
+	assert(table_release_batch(&t, 0, "/pend_only", TEST_OWNER_ORDINARY, true) == 1);
+	assert(model_releases_pending(&t, 0));
+	assert(!model_releases_pending(&t, 1));
+	assert(!model_releases_pending(&t, 2));
+	model_finish_all_retiring(&t);
+	assert(!model_releases_pending(&t, 0));
+
+	/* Deferred sb=1 release: sb=1 and exit wait, sb=2 does NOT; removes both ordinary and self on sb=1. */
+	gp_before = t.gp_count;
+	assert(table_release_batch(&t, 1, NULL, TEST_OWNER_ALL, true) == 2);
+	assert(model_releases_pending(&t, 0));
+	assert(model_releases_pending(&t, 1));
+	assert(!model_releases_pending(&t, 2));
+	assert(t.total_count == 1 && t.user_count == 1 && s2_ord.refcount == 1);
+	model_finish_all_retiring(&t);
+	assert(t.gp_count == gp_before + 1);
+	assert(s1_ord.refcount == 0 && !s1_ord.iop_armed && s1_ord.mode == 0100600);
+	assert(s1_self.refcount == 0 && !s1_self.iop_armed);
+	assert(s2_ord.refcount == 1 && s2_ord.iop_armed);
+	table_check_invariants(&t);
+	table_free(&t);
+
+	/* Full 8,192-entry batch clear/exit pays exactly ONE synchronize_rcu() and releases all 8,192. */
+	table_init(&t, TEST_MAX_ENTRIES);
+	pool = calloc(TEST_MAX_ENTRIES, sizeof(*pool));
+	assert(pool != NULL);
+	for (k = 0; k < TEST_MAX_ENTRIES; k++) {
+		char p[64];
+
+		inode_init(&pool[k], k + 1, (k % 4) + 1, 0100600);
+		snprintf(p, sizeof(p), "/full/f%u", k);
+		assert(table_publish(&t, p, &pool[k], false, -1, false, NULL) == 0);
+	}
+	assert(t.total_count == TEST_MAX_ENTRIES && t.gp_count == 0);
+	assert(table_release_batch(&t, 0, NULL, TEST_OWNER_ALL, false) == TEST_MAX_ENTRIES);
+	assert(t.gp_count == 1);
+	assert(t.total_count == 0 && t.user_count == 0 && t.n_pending == 0);
+	assert(!model_releases_pending(&t, 0));
+	for (k = 0; k < TEST_MAX_ENTRIES; k++)
+		assert(pool[k].refcount == 0 && !pool[k].iop_armed && pool[k].mode == 0100600);
+	table_check_invariants(&t);
+	free(pool);
+	table_free(&t);
+
+	/* Resolver retry-budget model with 2 pending entries:
+	 * Tick 60: walk finds p1, but allocation fails -> deferred=true, tries stays 60,
+	 *          timer stays scheduled.
+	 * Tick 61: allocation succeeds for p1 while p2 remains pending -> resolved=1,
+	 *          n_pending==1, tries resets to 0 and timer stays scheduled.
+	 * Tick 62 (at tries=60): p2 lookup fails (-ENOENT) -> resolved=0, deferred=false,
+	 *          tries hits 61 and timer stops. */
+	{
+		unsigned int tries = 60;
+		int pending_left = 2;
+		bool timer_running = true;
+		bool alloc_fail = true;
+		int resolved = 0;
+		bool deferred = false;
+
+		/* Tick 60: alloc failure injects deferred. */
+		if (alloc_fail)
+			deferred = true;
+		if (pending_left > 0) {
+			if (resolved > 0)
+				tries = 0;
+			else if (!deferred && ++tries > 60)
+				timer_running = false;
+		}
+		assert(timer_running && tries == 60 && pending_left == 2);
+
+		/* Tick 61: p1 resolves, p2 still pending -> resets tries to 0. */
+		alloc_fail = false;
+		resolved = 1;
+		deferred = false;
+		pending_left--;
+		if (pending_left > 0) {
+			if (resolved > 0)
+				tries = 0;
+			else if (!deferred && ++tries > 60)
+				timer_running = false;
+		}
+		assert(timer_running && tries == 0 && pending_left == 1);
+
+		/* Pure lookup failure at tries=60 -> stops timer. */
+		tries = 60;
+		resolved = 0;
+		deferred = false;
+		if (pending_left > 0) {
+			if (resolved > 0)
+				tries = 0;
+			else if (!deferred && ++tries > 60)
+				timer_running = false;
+		}
+		assert(!timer_running && tries == 61);
+	}
+}
+
 int main(void)
 {
 	test_replace_and_capacity_boundary();
@@ -986,6 +1189,7 @@ int main(void)
 	test_resolver_and_stale_lookup_races();
 	test_aba_ordering_mode_and_failures();
 	test_path_normalization();
+	test_batch_retirement_and_rcu_gp();
 	puts("sus_path_publish: ok");
 	return 0;
 }
