@@ -112,6 +112,16 @@ static __nocfi noinline struct filename *create_getname(const char __user *name)
 	return create_getname_fn(name, 0, NULL);
 }
 
+/* A kernel pointer on arm64 has its top 16 bits set.  Alongside IS_ERR_OR_NULL() this catches
+ * a resolver that landed on a symbol returning int: a 32-bit -ENOENT (0xFFFFFFFE) is neither
+ * ERR_PTR nor NULL on 64-bit, so it used to travel as a struct filename * all the way into
+ * putname() - measured on a 6.6.30 vendor kernel, where init's mkdir faulted at
+ * putname+0x18 reading 0xFFFFFFFE+0x10 and the device bootlooped. */
+static bool create_is_kernel_ptr(const void *p)
+{
+	return (unsigned long)p >= 0xffff000000000000UL;
+}
+
 static __nocfi noinline void create_putname(struct filename *name)
 {
 	create_putname_fn(name);
@@ -186,9 +196,13 @@ static __nocfi noinline int create_parentat(int dfd, struct filename **pname,
 	struct filename *name = create_filename_parentat_fn(dfd, *pname, 0, parent,
 							    last, type, NULL);
 
-	if (IS_ERR(name)) {
+	if (IS_ERR_OR_NULL(name) || !create_is_kernel_ptr(name)) {
 		*pname = NULL;
-		return PTR_ERR(name);
+		if (IS_ERR(name))
+			return PTR_ERR(name);
+		SUSFS_LOGI("create_gate: parentat answered %px, not a filename - treating it as failure\n",
+			   name);
+		return -EINVAL;
 	}
 	*pname = name;
 	return 0;
@@ -224,8 +238,8 @@ struct susfs_create_op *susfs_create_vfs_begin(int dfd, const char __user *path,
 	}
 	op->state = CREATE_OP_NEW;
 	op->name = create_getname(path);
-	if (IS_ERR(op->name)) {
-		int rc = PTR_ERR(op->name);
+	if (IS_ERR_OR_NULL(op->name) || !create_is_kernel_ptr(op->name)) {
+		int rc = IS_ERR(op->name) ? PTR_ERR(op->name) : -EINVAL;
 
 		op->name = NULL;
 		kfree(op);
