@@ -1168,25 +1168,21 @@ __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
 	int ret;
 
 	if (!h || !sym || (!wrapper_sym && !stub_form)) {
-		pr_warn("[lkmhook] inline: bad args h=%px sym=%s wrapper=%s stub=%d
-",
+		pr_warn("[lkmhook] inline: bad args h=%px sym=%s wrapper=%s stub=%d\n",
 			h, sym ? sym : "(null)", wrapper_sym ? wrapper_sym : "(null)",
 			(int)stub_form);
 		return -EINVAL;
 	}
 	if (wrapper_sym && stub_form) {
-		pr_warn("[lkmhook] inline: wrapper and stub are mutually exclusive
-");
+		pr_warn("[lkmhook] inline: wrapper and stub are mutually exclusive\n");
 		return -EINVAL;
 	}
 	if (stub_form && !tramp_out) {
-		pr_warn("[lkmhook] inline %s: stub form needs tramp_out
-", sym);
+		pr_warn("[lkmhook] inline %s: stub form needs tramp_out\n", sym);
 		return -EINVAL;
 	}
 	if ((off & 3) || off >= HK_INLINE_PATCH_LEN) {
-		pr_warn("[lkmhook] inline %s: bad offset %u
-", sym, off);
+		pr_warn("[lkmhook] inline %s: bad offset %u\n", sym, off);
 		return -EINVAL;
 	}
 
