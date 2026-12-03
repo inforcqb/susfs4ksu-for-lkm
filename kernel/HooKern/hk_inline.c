@@ -1392,6 +1392,36 @@ void hk_inline_exit(void)
 	mutex_lock(&g_inline_lock);
 	list_splice_tail(&work, &g_inline_pending);
 	mutex_unlock(&g_inline_lock);
+
+	/*
+	 * Every hook still owned is one its consumer did not unhook.  Its entry still
+	 * branches into this module's trampoline, and rmmod unmaps that text as soon as
+	 * the exit path returns - so the lifecycle belongs here, not to the callers who
+	 * have to remember.  Restore every live entry; one that refuses is recorded as
+	 * pending, which is what makes hk_exit_block() hold the unload instead of letting
+	 * the branch dangle.
+	 */
+	for (;;) {
+		struct hk_inline *h = NULL;
+
+		mutex_lock(&g_inline_lock);
+		if (!list_empty(&g_inline_owned)) {
+			struct hk_inline_own *own =
+				list_first_entry(&g_inline_owned,
+						 struct hk_inline_own, list);
+
+			h = own->hook;
+		}
+		mutex_unlock(&g_inline_lock);
+		if (!h)
+			break;
+		if (hk_inline_disable(h)) {
+			pr_warn("[lkmhook] inline %s still patched\n",
+				h->name ? h->name : "?");
+			hk_inline_pending_add(h);
+			break;
+		}
+	}
 }
 
 /* the same walk as hk_resolve_branch_chain, which reads the target directly.
