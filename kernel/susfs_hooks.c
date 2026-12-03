@@ -416,7 +416,7 @@ extern unsigned long susfs_shutdown_super_tramp;
  * before the VFS checks s_inodes.  The hook itself has to be the entry stub form: the entry
  * carries a PAC prologue on the DDK trees (and may already hold a kprobe's BRK), and this
  * call site is where "no sleep" would be fatal if it were a kprobe. */
-static __nocfi noinline void susfs_shutdown_super_decide(void *sb)
+__visible __nocfi noinline void susfs_shutdown_super_decide(void *sb)
 {
 	struct susfs_shutdown_ctx ctx = { .sb = sb };
 	unsigned int i;
