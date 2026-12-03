@@ -348,6 +348,7 @@ static struct hook_target *target_of(enum susfs_hook_target target)
 	    target != SUSFS_HOOK_TARGET_PATH_LOOKUPAT &&
 	    target != SUSFS_HOOK_TARGET_FILENAME_LOOKUP &&
 	    target != SUSFS_HOOK_TARGET_PATH_OPENAT &&
+	    target != SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER &&
 	    target != SUSFS_HOOK_TARGET_SHOW_MAP &&
 	    target != SUSFS_HOOK_TARGET_SHOW_SMAP)
 		return NULL;
