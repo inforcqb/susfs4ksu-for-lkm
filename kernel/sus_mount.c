@@ -465,6 +465,8 @@ static atomic_t n_dbg_logged = ATOMIC_INIT(0);
 /* Consumer form (susfs_hooks.h): the centre installs generic_shutdown_super as an
  * inline entry stub, which runs in the unmounting task's context - the same call the
  * kprobe used to see, without the kprobe's "no sleep" limit. */
+static bool sb_down_ok;
+
 static int sus_mount_sb_down_consumer(void *p)
 {
     struct susfs_shutdown_ctx *ctx = p;
@@ -2224,7 +2226,6 @@ static struct susfs_hook sm_statx_do_hook = {
     .target = SUSFS_HOOK_TARGET_DO_STATX,
     .probes = &sm_statx_do_probe, .nprobes = 1,
 };
-static bool sb_down_ok;
 static struct susfs_hook sm_sb_down_hook = {
     .owner = "sus_mount", .name = "generic_shutdown_super",
     .target = SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER,

@@ -2899,8 +2899,7 @@ int sus_path_init(void)
      * before that.  Optional on kernels where the entry cannot be hooked. */
     rc = susfs_hook_register(&sus_path_sb_down_hook);
     if (rc < 0)
-        pr_warn("sus_path: hook_register(generic_shutdown_super) failed %d - inodes held for an unmounted filesystem are only released when its super_block is freed (fsnotify path)
-",
+        pr_warn("sus_path: hook_register(generic_shutdown_super) failed %d - inodes held for an unmounted filesystem are only released when its super_block is freed (fsnotify path)\n",
                 rc);
 
     /* kvmalloc, not kmalloc: 64 KB of physically contiguous order-4 memory is not available on a
