@@ -57,20 +57,32 @@ struct hk_inline {
  * window of every live hook and refuses an install that overlaps one, -EBUSY names both
  * symbols, hk_inline_probe reports the length it would write and the same collision
  */
-int hk_inline_hook(struct hk_inline *h, const char *sym,
-		   const char *wrapper_sym);
-
 /*
- * entry-stub form: the detour jumps to a caller-supplied assembly stub instead of a
- * C wrapper, and *tramp_out receives the trampoline address the stub must jump to on
- * its allow path.  The stub runs with the target's SP and LR untouched, so a target
- * whose prologue signs its return address (paciasp) still works: the stub restores
- * SP/LR before jumping to the trampoline, which replays the paciasp exactly as the
- * real entry would.  This is the PAC-safe form; hk_inline_hook() refuses such an
- * entry because its C wrapper would sign the wrong frame.
+ * one entry point for all three forms:
+ *
+ *   @offset (may be NULL) installs the detour at symbol+offset instead of at the entry.
+ *     A kprobe owns the first instruction of its target and returns to entry+4 after its
+ *     single step, so a hook that has to share that entry starts there; the byte the kprobe
+ *     owns is never written.
+ *   @stub (may be NULL) selects the entry-stub form: the detour jumps to that assembly stub
+ *     with the target's SP/LR untouched (PAC-safe), and *tramp_out receives the trampoline
+ *     address the stub must jump to on its allow path.
+ *   @wrapper_sym (used when @stub is NULL) names the C wrapper; the entry must not sign its
+ *     return address (hk_inline_hook refuses such an entry, see the PAC note above).
+ *
+ * Exactly one of @wrapper_sym/@stub is used; passing both is -EINVAL, as is an offset that
+ * is not 4-aligned inside the patch window.
+ *
+ * the detour covers HK_INLINE_PATCH_LEN bytes from the entry, so a target whose symbol is
+ * shorter than that shares its window with the next function. the library records the
+ * window of every live hook and refuses an install that overlaps one, -EBUSY names both
+ * symbols, hk_inline_probe reports the length it would write and the same collision
  */
-int hk_inline_hook_stub(struct hk_inline *h, const char *sym,
-			unsigned long stub, unsigned long *tramp_out);
+int hk_inline_hook(struct hk_inline *h, const char *sym,
+		   const char *wrapper_sym,
+		   const unsigned int *offset,
+		   const unsigned long *stub,
+		   unsigned long *tramp_out);
 /* restore the entry, -EIO when the write fails and the hook stays live. the
  * window is released with the restore, a later install may take it */
 int hk_inline_disable(struct hk_inline *h);

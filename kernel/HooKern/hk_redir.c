@@ -256,7 +256,7 @@ int hk_redir_install(struct hk_redir *r, const char *sym, const char *repl_sym,
 		r->repl = hk_resolve(repl_sym);
 		if (!r->repl)
 			return -ENOENT;
-		ret = hk_inline_hook(&r->u.text, sym, repl_sym);
+		ret = hk_inline_hook(&r->u.text, sym, repl_sym, NULL, NULL, NULL);
 		if (ret)
 			return ret;
 		r->addr = r->u.text.addr;
