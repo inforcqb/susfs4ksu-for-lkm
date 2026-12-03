@@ -108,6 +108,13 @@ struct susfs_inode_ctx {
 	long ret;
 };
 
+/* generic_shutdown_super: runs in the unmounting task, so a consumer may sleep
+ * (sus_path drops the inodes it holds for that filesystem here).  pre() returning
+ * non-zero skips the original call. */
+struct susfs_shutdown_ctx {
+	struct super_block *sb;
+};
+
 struct susfs_fp_hook;
 struct kprobe;
 struct kretprobe;

@@ -282,6 +282,25 @@ static void sus_path_sb_release(struct super_block *sb)
         SUSFS_LOGI("sus_path: filesystem cleanup released %u rule(s)\n", removed);
 }
 
+/* generic_shutdown_super: the centre installs this target as an inline entry stub, so the
+ * consumer runs in the unmounting task and may call sus_path_sb_release() (it iput()s and
+ * waits for the retiring list).  The fsnotify mark above still catches what a super_block
+ * holds when it is finally freed - e.g. an unmount that never reached this point. */
+static int sus_path_sb_down_consumer(void *p)
+{
+    struct susfs_shutdown_ctx *ctx = p;
+
+    if (ctx->sb)
+        sus_path_sb_release(ctx->sb);
+    return 0;
+}
+
+static struct susfs_hook sus_path_sb_down_hook = {
+    .owner = "sus_path", .name = "generic_shutdown_super",
+    .target = SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER,
+    .pre = sus_path_sb_down_consumer,
+};
+
 /* legacy/debug: hide a single exact filename everywhere (empty = disabled) */
 static char hide_name[NAME_MAX + 1];
 module_param_string(hide_name, hide_name, sizeof(hide_name), 0644);
@@ -2874,6 +2893,15 @@ int sus_path_init(void)
     } else {
         WRITE_ONCE(sus_path_lifetime_watch, true);
     }
+
+    /* Before the VFS checks s_inodes: the fsnotify mark above only fires when the
+     * super_block is freed, and generic_shutdown_super BUG()s on the leftover inodes
+     * before that.  Optional on kernels where the entry cannot be hooked. */
+    rc = susfs_hook_register(&sus_path_sb_down_hook);
+    if (rc < 0)
+        pr_warn("sus_path: hook_register(generic_shutdown_super) failed %d - inodes held for an unmounted filesystem are only released when its super_block is freed (fsnotify path)
+",
+                rc);
 
     /* kvmalloc, not kmalloc: 64 KB of physically contiguous order-4 memory is not available on a
      * phone that has been up for a while (measured: MemFree 394 MB, and kmalloc_order failed with a

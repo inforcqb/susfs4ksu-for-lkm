@@ -406,6 +406,34 @@ static int susfs_hk_inline_stub(struct hk_inline *ih, const char *sym,
 	return hk_inline_hook(ih, sym, NULL, NULL, &stub, tramp);
 }
 
+/* ---- structured target: generic_shutdown_super ---- */
+
+/* Runs in the unmounting task (kill_anon_super -> deactivate_locked_super ->
+ * cleanup_mnt), so a consumer may sleep - sus_path drops the inodes it holds for
+ * that super_block here, before the VFS checks s_inodes for leftovers.  A kprobe
+ * could not do that: its handler must not sleep, and the check runs synchronously. */
+typedef void (*shutdown_super_fn_t)(struct super_block *sb);
+static shutdown_super_fn_t shutdown_super_orig;
+
+static void __visible __nocfi noinline
+shutdown_super_wrapper(struct super_block *sb)
+{
+	struct susfs_shutdown_ctx ctx = { .sb = sb };
+	unsigned int i;
+	int skip = 0;
+
+	for (i = 0; i < CONSUMERS_MAX; i++) {
+		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER].consumers[i]);
+
+		if (c && c->pre)
+			skip |= c->pre(&ctx);
+	}
+	if (skip)
+		return;
+	if (shutdown_super_orig)
+		shutdown_super_orig(sb);
+}
+
 static int install_inline(struct hook_target *t, struct susfs_hook *h)
 {
 	int rc;
@@ -425,7 +453,13 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		t->installed = true;
 		return SUSFS_HOOK_OK;
 	}
-	if (!susfs_hook_engine_active() || t->slot < 0 ||
+	if (!susfs_hook_engine_active() || t->slot < 0)
+		return SUSFS_HOOK_INSTALL_FAILED;
+	/* The loader proves a symbol is reachable by triggering it during its probe run.
+	 * generic_shutdown_super only runs when a filesystem is unmounted, which that run
+	 * never does, so its bit is not the proof here - the symbol is resolved and the
+	 * entry is checked directly instead. */
+	if (t->slot != SUSFS_HOOK_GENERIC_SHUTDOWN_SUPER &&
 	    !susfs_hook_slot_enabled((enum susfs_hook_slot)t->slot))
 		return SUSFS_HOOK_INSTALL_FAILED;
 	if (t->slot == SUSFS_HOOK_VFS_OPEN) {
@@ -482,6 +516,8 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		susfs_hook_override(t->wrapper, (unsigned long)avc_wrapper);
 	else if (t->slot == SUSFS_HOOK_INODE_PERMISSION)
 		susfs_hook_override(t->wrapper, (unsigned long)inode_perm_wrapper);
+	else if (t->slot == SUSFS_HOOK_GENERIC_SHUTDOWN_SUPER)
+		susfs_hook_override(t->wrapper, (unsigned long)shutdown_super_wrapper);
 	rc = hk_inline_hook(&t->inline_hook, t->symbol, t->wrapper, NULL, NULL, NULL);
 	if (rc)
 		return SUSFS_HOOK_INSTALL_FAILED;
@@ -489,6 +525,8 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		avc_orig = (avc_fn_t)t->inline_hook.orig;
 	else if (t->slot == SUSFS_HOOK_INODE_PERMISSION)
 		inode_perm_orig = (inode_perm_fn_t)t->inline_hook.orig;
+	else if (t->slot == SUSFS_HOOK_GENERIC_SHUTDOWN_SUPER)
+		shutdown_super_orig = (shutdown_super_fn_t)t->inline_hook.orig;
 	t->backend = BACKEND_INLINE;
 	t->installed = true;
 	return SUSFS_HOOK_OK;
@@ -932,7 +970,7 @@ static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
 	[SUSFS_HOOK_TARGET_SHOW_VFSMNT]			= { "show_vfsmnt", 16, NULL },
 	[SUSFS_HOOK_TARGET_ARM64_SYS_STATX]		= { "__arm64_sys_statx", 17, NULL },
 	[SUSFS_HOOK_TARGET_DO_STATX]			= { "do_statx", 18, NULL },
-	[SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER]	= { "generic_shutdown_super", 19, NULL },
+	[SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER]	= { "generic_shutdown_super", 19, "susfs_shutdown_super_wrapper" },
 	[SUSFS_HOOK_TARGET_COPY_MNT_NS]			= { "copy_mnt_ns", 20, NULL },
 	[SUSFS_HOOK_TARGET_ATTACH_RECURSIVE_MNT]	= { "attach_recursive_mnt", 21, NULL },
 	[SUSFS_HOOK_TARGET_ARM64_SYS_NEWUNAME]		= { "__arm64_sys_newuname", 3, NULL },
