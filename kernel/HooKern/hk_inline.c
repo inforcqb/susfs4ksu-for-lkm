@@ -1184,8 +1184,7 @@ __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
 	} else {
 		target = hk_resolve(wrapper_sym);
 		if (!target || !hk_ker_addr_ok(target)) {
-			pr_warn("[lkmhook] inline resolve %s failed
-", wrapper_sym);
+			pr_warn("[lkmhook] inline resolve %s failed\n", wrapper_sym);
 			return -ENODATA;
 		}
 	}
@@ -1196,13 +1195,11 @@ __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
 	 */
 	ret = hk_read_addr(sym, &addr);
 	if (ret) {
-		pr_warn("[lkmhook] inline resolve %s failed %d
-", sym, ret);
+		pr_warn("[lkmhook] inline resolve %s failed %d\n", sym, ret);
 		return -ENODATA;
 	}
 	addr += off;
-	pr_info("[lkmhook] inline %s raw=0x%lx resolved=0x%lx offset=%u%s
-",
+	pr_info("[lkmhook] inline %s raw=0x%lx resolved=0x%lx offset=%u%s\n",
 		sym, raw, addr, off, stub_form ? " stub" : "");
 	ret = hk_inline_own(h, sym, addr, HK_INLINE_PATCH_LEN);
 	if (ret)
