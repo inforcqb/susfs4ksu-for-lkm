@@ -434,9 +434,6 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 {
 	int rc;
 
-	pr_info("susfs_hooks: install_inline %s slot=%d target=%d engine=%d wrapper=%s\n",
-		t->symbol, t->slot, (int)h->target, susfs_hook_engine_active(),
-		t->wrapper ? t->wrapper : "(none)");
 	t->hook = h;
 	/* The table-identity callbacks have no map slot: their symbol is resolved
 	 * by the feature and installed through the PAC-safe stub form. */
@@ -464,8 +461,6 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 	if (t->slot == SUSFS_HOOK_GENERIC_SHUTDOWN_SUPER) {
 		unsigned long stub = (unsigned long)susfs_shutdown_super_stub;
 
-		pr_info("susfs_hooks: %s takes the shutdown stub branch (stub=%px tramp=%px)\n",
-			t->symbol, (void *)stub, (void *)&susfs_shutdown_super_tramp);
 		rc = hk_inline_hook(&t->inline_hook, t->symbol, NULL, NULL,
 				    &stub, &susfs_shutdown_super_tramp);
 		if (rc)
