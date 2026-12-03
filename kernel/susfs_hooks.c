@@ -66,20 +66,60 @@ static DEFINE_MUTEX(susfs_hooks_lock);
 
 /* ---- structured target: slow_avc_audit ---- */
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
-/* ---- slow_avc_audit: entry-stub form ----
- *
- * The entry signs its return address and the audit report is built from the actor
- * fields the caller passed.  The stub (susfs_avc_stub.S) keeps the caller's SP/LR,
- * saves x0-x18/x30, and calls this decision over the saved arguments, so the
- * trampoline's paciasp is replayed on the original frame.  A C wrapper would sign its
- * own frame instead (the FPAC class of panic) and could not hand the consumer's field
- * changes back to the call.
- */
+/* Entry-stub form (see susfs_avc_stub.S): the entry signs its return address and the
+ * audit report is built from the actor fields the caller passed.  The stub keeps the
+ * caller's SP/LR and calls this decision over the saved arguments, so the trampoline's
+ * paciasp is replayed on the original frame.  A C wrapper would sign its own frame
+ * instead (the FPAC class of panic) and could not hand the consumer's field changes back
+ * to the call. */
 extern void susfs_avc_stub(void);
 extern unsigned long susfs_avc_tramp;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+/* 6.4 dropped the leading struct selinux_state argument; the two shapes below follow it */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+__visible __nocfi noinline int susfs_avc_decide(u64 *r)
+{
+	struct susfs_avc_ctx ctx = {
+		.ssid = (u32)r[0], .tsid = (u32)r[1], .tclass = (u16)r[2],
+		.requested = (u32)r[3], .audited = (u32)r[4], .denied = (u32)r[5],
+		.result = (int)r[6], .a = (void *)r[7],
+	};
+	unsigned int i;
+	int skip = 0;
+
+	for (i = 0; i < CONSUMERS_MAX; i++) {
+		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
+
+		if (c && c->pre)
+			skip |= c->pre(&ctx);
+	}
+	/* write the adjusted fields back so the restore hands them to the call */
+	r[0] = ctx.ssid;
+	r[1] = ctx.tsid;
+	return skip;
+}
+
+static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	struct susfs_avc_ctx ctx = {
+		.ssid = (u32)regs->regs[0], .tsid = (u32)regs->regs[1],
+		.tclass = (u16)regs->regs[2], .requested = (u32)regs->regs[3],
+		.audited = (u32)regs->regs[4], .denied = (u32)regs->regs[5],
+		.result = (int)regs->regs[6], .a = (void *)regs->regs[7],
+	};
+	unsigned int i;
+
+	for (i = 0; i < CONSUMERS_MAX; i++) {
+		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
+
+		if (c && c->pre && c->pre(&ctx))
+			return 1;
+	}
+	regs->regs[0] = ctx.ssid;
+	regs->regs[1] = ctx.tsid;
+	return 0;
+}
+#else
 __visible __nocfi noinline int susfs_avc_decide(u64 *r)
 {
 	struct susfs_avc_ctx ctx = {
@@ -96,7 +136,6 @@ __visible __nocfi noinline int susfs_avc_decide(u64 *r)
 		if (c && c->pre)
 			skip |= c->pre(&ctx);
 	}
-	/* write the (possibly adjusted) fields back so the restore hands them to the call */
 	r[0] = (u64)(unsigned long)ctx.state;
 	r[1] = ctx.ssid;
 	r[2] = ctx.tsid;
@@ -124,54 +163,7 @@ static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
 	regs->regs[2] = ctx.tsid;
 	return 0;
 }
-#else
-__visible __nocfi noinline int susfs_avc_decide(u64 *r)
-{
-	struct susfs_avc_ctx ctx = {
-		.ssid = (u32)r[0], .tsid = (u32)r[1], .tclass = (u16)r[2],
-		.requested = (u32)r[3], .audited = (u32)r[4], .denied = (u32)r[5],
-		.result = (int)r[6], .a = (void *)r[7],
-	};
-	unsigned int i;
-	int skip = 0;
-
-	for (i = 0; i < CONSUMERS_MAX; i++) {
-		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
-
-		if (c && c->pre)
-			skip |= c->pre(&ctx);
-	}
-	r[0] = ctx.ssid;
-	r[1] = ctx.tsid;
-	return skip;
-}
-
-static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	struct susfs_avc_ctx ctx = {
-		.ssid = (u32)regs->regs[0], .tsid = (u32)regs->regs[1],
-		.tclass = (u16)regs->regs[2], .requested = (u32)regs->regs[3],
-		.audited = (u32)regs->regs[4], .denied = (u32)regs->regs[5],
-		.result = (int)regs->regs[6], .a = (void *)regs->regs[7],
-	};
-	unsigned int i;
-
-	for (i = 0; i < CONSUMERS_MAX; i++) {
-		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
-
-		if (c && c->pre && c->pre(&ctx))
-			return 1;
-	}
-	regs->regs[0] = ctx.ssid;
-	regs->regs[1] = ctx.tsid;
-	return 0;
-}
 #endif
-
-static bool target_is_avc(enum susfs_hook_target target)
-{
-	return target == SUSFS_HOOK_TARGET_AVC_AUDIT;
-}
 
 /* ---- structured target: VFS inode_permission (sus_path), entry-stub form ---- */
 
