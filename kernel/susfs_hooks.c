@@ -67,18 +67,25 @@ static DEFINE_MUTEX(susfs_hooks_lock);
 /* ---- structured target: slow_avc_audit ---- */
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
-typedef void (*avc_fn_t)(u32 ssid, u32 tsid, u16 tclass, u32 requested,
-			 u32 audited, u32 denied, int result, void *a);
-static avc_fn_t avc_orig;
+/* ---- slow_avc_audit: entry-stub form ----
+ *
+ * The entry signs its return address and the audit report is built from the actor
+ * fields the caller passed.  The stub (susfs_avc_stub.S) keeps the caller's SP/LR,
+ * saves x0-x18/x30, and calls this decision over the saved arguments, so the
+ * trampoline's paciasp is replayed on the original frame.  A C wrapper would sign its
+ * own frame instead (the FPAC class of panic) and could not hand the consumer's field
+ * changes back to the call.
+ */
+extern void susfs_avc_stub(void);
+extern unsigned long susfs_avc_tramp;
 
-static void __visible __nocfi noinline
-avc_wrapper(u32 ssid, u32 tsid, u16 tclass, u32 requested, u32 audited,
-	    u32 denied, int result, void *a)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+__visible __nocfi noinline int susfs_avc_decide(u64 *r)
 {
 	struct susfs_avc_ctx ctx = {
-		.ssid = ssid, .tsid = tsid, .tclass = tclass,
-		.requested = requested, .audited = audited, .denied = denied,
-		.result = result, .a = a,
+		.state = (void *)r[0], .ssid = (u32)r[1], .tsid = (u32)r[2],
+		.tclass = (u16)r[3], .requested = (u32)r[4], .audited = (u32)r[5],
+		.denied = (u32)r[6], .result = (int)r[7], .a = (void *)r[8],
 	};
 	unsigned int i;
 	int skip = 0;
@@ -89,62 +96,11 @@ avc_wrapper(u32 ssid, u32 tsid, u16 tclass, u32 requested, u32 audited,
 		if (c && c->pre)
 			skip |= c->pre(&ctx);
 	}
-	if (skip)
-		return;
-	if (avc_orig)
-		avc_orig(ctx.ssid, ctx.tsid, ctx.tclass, ctx.requested,
-			 ctx.audited, ctx.denied, ctx.result, ctx.a);
-}
-
-static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	struct susfs_avc_ctx ctx = {
-		.ssid = (u32)regs->regs[0], .tsid = (u32)regs->regs[1],
-		.tclass = (u16)regs->regs[2], .requested = (u32)regs->regs[3],
-		.audited = (u32)regs->regs[4], .denied = (u32)regs->regs[5],
-		.result = (int)regs->regs[6], .a = (void *)regs->regs[7],
-	};
-	unsigned int i;
-
-	for (i = 0; i < CONSUMERS_MAX; i++) {
-		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
-
-		if (c && c->pre && c->pre(&ctx))
-			return 1;
-	}
-	regs->regs[0] = ctx.ssid;
-	regs->regs[1] = ctx.tsid;
-	return 0;
-}
-#else
-typedef void (*avc_fn_t)(void *state, u32 ssid, u32 tsid, u16 tclass,
-			 u32 requested, u32 audited, u32 denied, int result,
-			 void *a);
-static avc_fn_t avc_orig;
-
-static void __visible __nocfi noinline
-avc_wrapper(void *state, u32 ssid, u32 tsid, u16 tclass, u32 requested,
-	    u32 audited, u32 denied, int result, void *a)
-{
-	struct susfs_avc_ctx ctx = {
-		.state = state, .ssid = ssid, .tsid = tsid, .tclass = tclass,
-		.requested = requested, .audited = audited, .denied = denied,
-		.result = result, .a = a,
-	};
-	unsigned int i;
-	int skip = 0;
-
-	for (i = 0; i < CONSUMERS_MAX; i++) {
-		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
-
-		if (c && c->pre)
-			skip |= c->pre(&ctx);
-	}
-	if (skip)
-		return;
-	if (avc_orig)
-		avc_orig(ctx.state, ctx.ssid, ctx.tsid, ctx.tclass, ctx.requested,
-			 ctx.audited, ctx.denied, ctx.result, ctx.a);
+	/* write the (possibly adjusted) fields back so the restore hands them to the call */
+	r[0] = (u64)(unsigned long)ctx.state;
+	r[1] = ctx.ssid;
+	r[2] = ctx.tsid;
+	return skip;
 }
 
 static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
@@ -168,6 +124,48 @@ static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
 	regs->regs[2] = ctx.tsid;
 	return 0;
 }
+#else
+__visible __nocfi noinline int susfs_avc_decide(u64 *r)
+{
+	struct susfs_avc_ctx ctx = {
+		.ssid = (u32)r[0], .tsid = (u32)r[1], .tclass = (u16)r[2],
+		.requested = (u32)r[3], .audited = (u32)r[4], .denied = (u32)r[5],
+		.result = (int)r[6], .a = (void *)r[7],
+	};
+	unsigned int i;
+	int skip = 0;
+
+	for (i = 0; i < CONSUMERS_MAX; i++) {
+		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
+
+		if (c && c->pre)
+			skip |= c->pre(&ctx);
+	}
+	r[0] = ctx.ssid;
+	r[1] = ctx.tsid;
+	return skip;
+}
+
+static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	struct susfs_avc_ctx ctx = {
+		.ssid = (u32)regs->regs[0], .tsid = (u32)regs->regs[1],
+		.tclass = (u16)regs->regs[2], .requested = (u32)regs->regs[3],
+		.audited = (u32)regs->regs[4], .denied = (u32)regs->regs[5],
+		.result = (int)regs->regs[6], .a = (void *)regs->regs[7],
+	};
+	unsigned int i;
+
+	for (i = 0; i < CONSUMERS_MAX; i++) {
+		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_AVC_AUDIT].consumers[i]);
+
+		if (c && c->pre && c->pre(&ctx))
+			return 1;
+	}
+	regs->regs[0] = ctx.ssid;
+	regs->regs[1] = ctx.tsid;
+	return 0;
+}
 #endif
 
 static bool target_is_avc(enum susfs_hook_target target)
@@ -175,16 +173,15 @@ static bool target_is_avc(enum susfs_hook_target target)
 	return target == SUSFS_HOOK_TARGET_AVC_AUDIT;
 }
 
-/* ---- structured target: VFS inode_permission (sus_path) ---- */
+/* ---- structured target: VFS inode_permission (sus_path), entry-stub form ---- */
+
+extern void susfs_inode_perm_stub(void);
+extern unsigned long susfs_inode_perm_tramp;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
-typedef int (*inode_perm_fn_t)(void *idmap, struct inode *inode, int mask);
-static inode_perm_fn_t inode_perm_orig;
-
-static int __visible __nocfi noinline
-inode_perm_wrapper(void *idmap, struct inode *inode, int mask)
+__visible __nocfi noinline int susfs_inode_perm_decide(u64 *r)
 {
-	struct susfs_inode_ctx ctx = { .inode = inode, .mask = mask, .ret = 0 };
+	struct susfs_inode_ctx ctx = { .inode = (struct inode *)r[1], .mask = (int)r[2], .ret = 0 };
 	unsigned int i;
 	int skip = 0;
 
@@ -194,18 +191,12 @@ inode_perm_wrapper(void *idmap, struct inode *inode, int mask)
 		if (c && c->pre)
 			skip |= c->pre(&ctx);
 	}
-	if (skip)
-		return (int)ctx.ret;
-	return inode_perm_orig ? inode_perm_orig(idmap, inode, mask) : 0;
+	return skip ? (int)ctx.ret : 0;
 }
 #else
-typedef int (*inode_perm_fn_t)(struct inode *inode, int mask);
-static inode_perm_fn_t inode_perm_orig;
-
-static int __visible __nocfi noinline
-inode_perm_wrapper(struct inode *inode, int mask)
+__visible __nocfi noinline int susfs_inode_perm_decide(u64 *r)
 {
-	struct susfs_inode_ctx ctx = { .inode = inode, .mask = mask, .ret = 0 };
+	struct susfs_inode_ctx ctx = { .inode = (struct inode *)r[0], .mask = (int)r[1], .ret = 0 };
 	unsigned int i;
 	int skip = 0;
 
@@ -215,9 +206,7 @@ inode_perm_wrapper(struct inode *inode, int mask)
 		if (c && c->pre)
 			skip |= c->pre(&ctx);
 	}
-	if (skip)
-		return (int)ctx.ret;
-	return inode_perm_orig ? inode_perm_orig(inode, mask) : 0;
+	return skip ? (int)ctx.ret : 0;
 }
 #endif
 
@@ -519,23 +508,30 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		t->installed = true;
 		return SUSFS_HOOK_OK;
 	}
-	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT)
-		susfs_hook_override(t->wrapper, (unsigned long)avc_wrapper);
-	else if (t->slot == SUSFS_HOOK_INODE_PERMISSION)
-		susfs_hook_override(t->wrapper, (unsigned long)inode_perm_wrapper);
-
-	rc = hk_inline_hook(&t->inline_hook, t->symbol, t->wrapper, NULL, NULL, NULL);
-	if (rc)
-		return SUSFS_HOOK_INSTALL_FAILED;
-	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT)
-		avc_orig = (avc_fn_t)t->inline_hook.orig;
-	else if (t->slot == SUSFS_HOOK_INODE_PERMISSION)
-		inode_perm_orig = (inode_perm_fn_t)t->inline_hook.orig;
-
-	t->backend = BACKEND_INLINE;
-	t->installed = true;
-	return SUSFS_HOOK_OK;
-}
+	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT) {
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_avc_stub,
+					 &susfs_avc_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_INODE_PERMISSION) {
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_inode_perm_stub,
+					 &susfs_inode_perm_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	/* every inline target installs as an entry stub now: the C-wrapper form is gone
+	 * (a wrapper signs the target's prologue with its own SP - the FPAC class of panic -
+	 * and cannot hand field changes back to the call). */
+	return SUSFS_HOOK_INSTALL_FAILED;
 
 static int __nocfi vfs_open_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
 {
@@ -958,7 +954,7 @@ struct target_desc {
 };
 
 static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
-	[SUSFS_HOOK_TARGET_AVC_AUDIT]			= { "slow_avc_audit", 2, "susfs_avc_wrapper" },
+	[SUSFS_HOOK_TARGET_AVC_AUDIT]			= { "slow_avc_audit", 2, NULL },
 	[SUSFS_HOOK_TARGET_SHOW_MAP_VMA]		= { "show_map_vma", 4, NULL },
 	[SUSFS_HOOK_TARGET_SHOW_SMAP]			= { "show_smap", 5, NULL },
 	[SUSFS_HOOK_TARGET_SHOW_MAP]			= { "show_map", 6, NULL },
@@ -985,7 +981,7 @@ static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
 	[SUSFS_HOOK_TARGET_SEQ_SHOW]			= { "seq_show", -1, NULL },
 	[SUSFS_HOOK_TARGET_LSM]				= { NULL, -1, NULL },
 	[SUSFS_HOOK_TARGET_FP]				= { NULL, -1, NULL },
-	[SUSFS_HOOK_TARGET_INODE_PERMISSION]		= { "inode_permission", 24, "susfs_inode_perm_wrapper" },
+	[SUSFS_HOOK_TARGET_INODE_PERMISSION]		= { "inode_permission", 24, NULL },
 	[SUSFS_HOOK_TARGET_S_SHOW]			= { "s_show", -1, NULL },
 	[SUSFS_HOOK_TARGET_M_SHOW]			= { "m_show", -1, NULL },
 	[SUSFS_HOOK_TARGET_PATH_LOOKUPAT]		= { "path_lookupat", 37, NULL },
