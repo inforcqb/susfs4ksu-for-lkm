@@ -462,9 +462,13 @@ static atomic_t n_dbg_logged = ATOMIC_INIT(0);
  * device number is handed back (free_anon_bdev()/blkdev_put() happen in
  * kill_anon_super()/kill_block_super() after this returns), so a record cannot
  * survive into the window where a new filesystem holds the same s_dev. */
-static int sus_mount_sb_down_pre(struct kprobe *kp, struct pt_regs *regs)
+/* Consumer form (susfs_hooks.h): the centre installs generic_shutdown_super as an
+ * inline entry stub, which runs in the unmounting task's context - the same call the
+ * kprobe used to see, without the kprobe's "no sleep" limit. */
+static int sus_mount_sb_down_consumer(void *p)
 {
-    struct super_block *sb = (struct super_block *)regs->regs[0];
+    struct susfs_shutdown_ctx *ctx = p;
+    struct super_block *sb = ctx->sb;
 
     atomic_inc(&n_sb_down);
     if (!sb)
@@ -473,12 +477,6 @@ static int sus_mount_sb_down_pre(struct kprobe *kp, struct pt_regs *regs)
     sus_mount_idmap_drop_dev(sb->s_dev);
     return 0;
 }
-
-static struct kprobe kp_sb_down = {
-    .symbol_name = "generic_shutdown_super",
-    .pre_handler = sus_mount_sb_down_pre,
-};
-static bool kp_sb_down_ok;
 
 /* Remember the id -> shown-id pair for a mount we are about to hide, so the
  * fdinfo/statx faces rewrite the very same id the app would otherwise see.  The
@@ -1169,7 +1167,7 @@ static int sus_mount_stat_show(char *buf, const struct kernel_param *kp)
                      sus_mount_idmap_recycled(),
                      sus_mount_idmap_dropped_dev(),
                      sus_mount_idmap_full(),
-                     atomic_read(&n_sb_down), (int)kp_sb_down_ok,
+                     atomic_read(&n_sb_down), (int)sb_down_ok,
                      atomic_read(&n_clone_walks), atomic_read(&n_clone_learned),
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
                      atomic_read(&n_clone_queued), atomic_read(&n_clone_dropped),
@@ -2226,11 +2224,11 @@ static struct susfs_hook sm_statx_do_hook = {
     .target = SUSFS_HOOK_TARGET_DO_STATX,
     .probes = &sm_statx_do_probe, .nprobes = 1,
 };
-static const struct susfs_hook_probe sm_sb_down_probe = { .kp = &kp_sb_down };
+static bool sb_down_ok;
 static struct susfs_hook sm_sb_down_hook = {
     .owner = "sus_mount", .name = "generic_shutdown_super",
     .target = SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER,
-    .probes = &sm_sb_down_probe, .nprobes = 1,
+    .pre = sus_mount_sb_down_consumer,
 };
 static const struct susfs_hook_probe sm_clone_ns_probe = { .kr = &kr_clone_ns };
 static struct susfs_hook sm_clone_ns_hook = {
@@ -2278,9 +2276,9 @@ static void sus_mount_unregister(void)
         susfs_hook_unregister(&sm_statx_do_hook);
         kr_statx_do_ok = false;
     }
-    if (kp_sb_down_ok) {
+    if (sb_down_ok) {
         susfs_hook_unregister(&sm_sb_down_hook);
-        kp_sb_down_ok = false;
+        sb_down_ok = false;
     }
     if (kr_clone_ns_ok) {
         susfs_hook_unregister(&sm_clone_ns_hook);
@@ -2439,7 +2437,7 @@ static int sus_mount_register(void)
         pr_warn("sus_mount: hook_register(generic_shutdown_super) failed %d - records are NOT dropped when their filesystem is unmounted, a reused s_dev can match an unrelated mount\n",
                 rc);
     } else {
-        kp_sb_down_ok = true;
+        sb_down_ok = true;
     }
     /* Optional as well: without it a namespace copied after the enable keeps
      * working for the mount TABLE (identity hides the lines) but fdinfo/statx stay
