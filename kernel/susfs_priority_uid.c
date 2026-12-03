@@ -650,9 +650,9 @@ int susfs_priority_uid_init(void)
 		if (obs_addr)
 			susfs_hook_override("ksu_handle_inode_event", obs_addr);
 	}
-	err = hk_inline_hook_stub(&ksu_observer_hook, "ksu_handle_inode_event",
-				  (unsigned long)susfs_ksu_observer_stub,
-				  &susfs_ksu_observer_tramp);
+	err = hk_inline_hook(&ksu_observer_hook, "ksu_handle_inode_event", NULL, NULL,
+			     &(unsigned long){ (unsigned long)susfs_ksu_observer_stub },
+			     &susfs_ksu_observer_tramp);
 	if (!err) {
 		ksu_observer_armed = true;
 		SUSFS_LOGI("priority_uid: KernelSU observer hook armed\n");

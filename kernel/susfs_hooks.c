@@ -398,6 +398,14 @@ static void remove_consumer(struct hook_target *t, struct susfs_hook *hook)
 extern void susfs_uname_stub(void);
 extern unsigned long susfs_uname_tramp;
 
+/* the unified hk_inline_hook() takes the stub through a pointer (NULL means "not set");
+ * this keeps the stub call sites readable. */
+static int susfs_hk_inline_stub(struct hk_inline *ih, const char *sym,
+				unsigned long stub, unsigned long *tramp)
+{
+	return hk_inline_hook(ih, sym, NULL, NULL, &stub, tramp);
+}
+
 static int install_inline(struct hook_target *t, struct susfs_hook *h)
 {
 	int rc;
@@ -409,7 +417,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 	    h->target == SUSFS_HOOK_TARGET_M_SHOW) {
 		if (!h->stub || !h->tramp)
 			return SUSFS_HOOK_INSTALL_FAILED;
-		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)h->stub, h->tramp);
 		if (rc)
 			return SUSFS_HOOK_INSTALL_FAILED;
@@ -421,7 +429,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 	    !susfs_hook_slot_enabled((enum susfs_hook_slot)t->slot))
 		return SUSFS_HOOK_INSTALL_FAILED;
 	if (t->slot == SUSFS_HOOK_VFS_OPEN) {
-		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)susfs_vfs_open_stub,
 					 &susfs_vfs_open_tramp);
 		if (rc)
@@ -431,7 +439,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		return SUSFS_HOOK_OK;
 	}
 	if (t->slot == SUSFS_HOOK_PATH_LOOKUPAT) {
-		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)susfs_path_lookupat_stub,
 					 &susfs_path_lookupat_tramp);
 		if (rc)
@@ -441,7 +449,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		return SUSFS_HOOK_OK;
 	}
 	if (t->slot == SUSFS_HOOK_FILENAME_LOOKUP) {
-		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)susfs_filename_lookup_stub,
 					 &susfs_filename_lookup_tramp);
 		if (rc)
@@ -451,7 +459,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		return SUSFS_HOOK_OK;
 	}
 	if (t->slot == SUSFS_HOOK_PATH_OPENAT) {
-		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)susfs_path_openat_stub,
 					 &susfs_path_openat_tramp);
 		if (rc)
@@ -461,7 +469,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		return SUSFS_HOOK_OK;
 	}
 	if (t->slot == SUSFS_HOOK_ARM64_SYS_NEWUNAME) {
-		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)susfs_uname_stub,
 					 &susfs_uname_tramp);
 		if (rc)

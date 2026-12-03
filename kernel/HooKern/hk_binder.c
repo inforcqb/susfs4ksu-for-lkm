@@ -200,7 +200,7 @@ static int hk_binder_install(struct hk_inline *h, const char *sym,
 	if (!addr)
 		return -ENOENT;
 
-	ret = hk_inline_hook(h, sym, wrap);
+	ret = hk_inline_hook(h, sym, wrap, NULL, NULL, NULL);
 	if (ret)
 		return ret;
 

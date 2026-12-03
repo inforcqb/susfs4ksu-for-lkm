@@ -1157,19 +1157,37 @@ err_free:
 }
 
 __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
-			   const char *wrapper_sym)
+			   const char *wrapper_sym,
+			   const unsigned int *offset,
+			   const unsigned long *stub,
+			   unsigned long *tramp_out)
 {
-	unsigned long addr = 0, raw, wrapper;
+	unsigned long addr = 0, raw, target;
+	unsigned int off = offset ? *offset : 0;
+	bool stub_form = stub != NULL;
 	int ret;
 
-	if (!h || !sym || !wrapper_sym)
+	if (!h || !sym || (!wrapper_sym && !stub_form))
+		return -EINVAL;
+	if (wrapper_sym && stub_form)
+		return -EINVAL;
+	if (stub_form && !tramp_out)
+		return -EINVAL;
+	if ((off & 3) || off >= HK_INLINE_PATCH_LEN)
 		return -EINVAL;
 
 	raw = hk_resolve(sym);
-	wrapper = hk_resolve(wrapper_sym);
-	if (!wrapper || !hk_ker_addr_ok(wrapper)) {
-		pr_warn("[lkmhook] inline resolve %s failed\n", wrapper_sym);
-		return -ENODATA;
+	if (stub_form) {
+		target = *stub;
+		if (!target)
+			return -EINVAL;
+	} else {
+		target = hk_resolve(wrapper_sym);
+		if (!target || !hk_ker_addr_ok(target)) {
+			pr_warn("[lkmhook] inline resolve %s failed
+", wrapper_sym);
+			return -ENODATA;
+		}
 	}
 	/*
 	 * one lock across trampoline allocation, relocation and both text
@@ -1178,52 +1196,28 @@ __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
 	 */
 	ret = hk_read_addr(sym, &addr);
 	if (ret) {
-		pr_warn("[lkmhook] inline resolve %s failed %d\n", sym, ret);
+		pr_warn("[lkmhook] inline resolve %s failed %d
+", sym, ret);
 		return -ENODATA;
 	}
-	pr_info("[lkmhook] inline %s raw=0x%lx resolved=0x%lx\n", sym, raw, addr);
+	addr += off;
+	pr_info("[lkmhook] inline %s raw=0x%lx resolved=0x%lx offset=%u%s
+",
+		sym, raw, addr, off, stub_form ? " stub" : "");
 	ret = hk_inline_own(h, sym, addr, HK_INLINE_PATCH_LEN);
 	if (ret)
 		return ret;
 	mutex_lock(&g_inline_lock);
-	ret = hk_inline_apply(h, sym, wrapper, addr, true, NULL);
+	/* the C wrapper signs its own frame, so a PACed entry is refused there; the entry
+	 * stub keeps SP/LR, which is exactly the form a PACed (or kprobe-shared) entry needs */
+	ret = hk_inline_apply(h, sym, target, addr, !stub_form, tramp_out);
 	mutex_unlock(&g_inline_lock);
-	if (ret)
+	if (ret) {
+		if (stub_form)
+			*tramp_out = 0;
 		hk_inline_release(h);
+	}
 	return ret;
-}
-
-__nocfi int hk_inline_hook_stub(struct hk_inline *h, const char *sym,
-				unsigned long stub, unsigned long *tramp_out)
-{
-	unsigned long addr = 0, raw;
-	int ret;
-
-	if (!h || !sym || !stub || !tramp_out)
-		return -EINVAL;
-
-	raw = hk_resolve(sym);
-	ret = hk_read_addr(sym, &addr);
-	if (ret) {
-		pr_warn("[lkmhook] inline resolve %s failed %d\n", sym, ret);
-		return -ENODATA;
-	}
-	pr_info("[lkmhook] inline %s raw=0x%lx resolved=0x%lx stub=0x%lx\n",
-		sym, raw, addr, stub);
-	ret = hk_inline_own(h, sym, addr, HK_INLINE_PATCH_LEN);
-	if (ret)
-		return ret;
-	mutex_lock(&g_inline_lock);
-	ret = hk_inline_apply(h, sym, stub, addr, false, tramp_out);
-	mutex_unlock(&g_inline_lock);
-	if (ret) {
-		/* the trampoline was freed or never written: never leave a stale
-		 * address for the stub's allow path */
-		*tramp_out = 0;
-		hk_inline_release(h);
-		return ret;
-	}
-	return 0;
 }
 
 int __nocfi hk_inline_disable(struct hk_inline *h)
