@@ -482,7 +482,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		susfs_hook_override(t->wrapper, (unsigned long)avc_wrapper);
 	else if (t->slot == SUSFS_HOOK_INODE_PERMISSION)
 		susfs_hook_override(t->wrapper, (unsigned long)inode_perm_wrapper);
-	rc = hk_inline_hook(&t->inline_hook, t->symbol, t->wrapper);
+	rc = hk_inline_hook(&t->inline_hook, t->symbol, t->wrapper, NULL, NULL, NULL);
 	if (rc)
 		return SUSFS_HOOK_INSTALL_FAILED;
 	if (t->slot == SUSFS_HOOK_SLOW_AVC_AUDIT)
