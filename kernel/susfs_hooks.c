@@ -165,6 +165,11 @@ static int __nocfi avc_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
 }
 #endif
 
+static bool target_is_avc(enum susfs_hook_target target)
+{
+	return target == SUSFS_HOOK_TARGET_AVC_AUDIT;
+}
+
 /* ---- structured target: VFS inode_permission (sus_path), entry-stub form ---- */
 
 extern void susfs_inode_perm_stub(void);
@@ -524,6 +529,7 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 	 * (a wrapper signs the target's prologue with its own SP - the FPAC class of panic -
 	 * and cannot hand field changes back to the call). */
 	return SUSFS_HOOK_INSTALL_FAILED;
+}
 
 static int __nocfi vfs_open_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
 {
