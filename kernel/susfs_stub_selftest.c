@@ -17,6 +17,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/atomic.h>
 #include <linux/errno.h>
 #include "susfs_hooks.h"
@@ -40,9 +41,18 @@ __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 	return 0;		/* allow: restore and run the trampoline */
 }
 
+/* Off by default: the module loader patches every module function entry with the
+ * fentry site (bti c; b), so a module-local target is not a legal inline target and the
+ * install is expected to fail.  Kept as a diagnostic (load with selftest=1). */
+static int selftest_enable;
+module_param_named(selftest, selftest_enable, int, 0644);
+
 void __init susfs_stub_selftest_init(void)
 {
 	struct hk_inline ih = { .name = "susfs_stub_selftest" };
+
+	if (!selftest_enable)
+		return;
 	unsigned long stub = (unsigned long)susfs_stub_test;
 	int rc, ret;
 
