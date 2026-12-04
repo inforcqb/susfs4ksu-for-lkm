@@ -1227,6 +1227,62 @@ __nocfi int hk_inline_hook(struct hk_inline *h, const char *sym,
 	return ret;
 }
 
+/*
+ * the same install with the address given directly: a module-local target (a self-test
+ * function, or a callback this module owns) has no kallsyms entry to resolve, but the
+ * engine only ever needed the address - the name is for logs and the window bookkeeping.
+ */
+__nocfi int hk_inline_hook_addr(struct hk_inline *h, const char *name,
+				unsigned long addr,
+				const char *wrapper_sym,
+				const unsigned int *offset,
+				const unsigned long *stub,
+				unsigned long *tramp_out)
+{
+	unsigned long target;
+	unsigned int off = offset ? *offset : 0;
+	bool stub_form = stub != NULL;
+	int ret;
+
+	if (!h || !name || !addr || (!wrapper_sym && !stub_form))
+		return -EINVAL;
+	if (wrapper_sym && stub_form)
+		return -EINVAL;
+	if (stub_form && !tramp_out)
+		return -EINVAL;
+	if ((off & 3) || off >= HK_INLINE_PATCH_LEN)
+		return -EINVAL;
+
+	if (stub_form) {
+		target = *stub;
+		if (!target)
+			return -EINVAL;
+	} else {
+		target = hk_resolve(wrapper_sym);
+		if (!target || !hk_ker_addr_ok(target)) {
+			pr_warn("[lkmhook] inline resolve %s failed
+", wrapper_sym);
+			return -ENODATA;
+		}
+	}
+	addr += off;
+	pr_info("[lkmhook] inline %s addr=0x%lx offset=%u%s
+",
+		name, addr, off, stub_form ? " stub" : "");
+	ret = hk_inline_own(h, name, addr, HK_INLINE_PATCH_LEN);
+	if (ret)
+		return ret;
+	mutex_lock(&g_inline_lock);
+	ret = hk_inline_apply(h, name, target, addr, !stub_form, tramp_out);
+	mutex_unlock(&g_inline_lock);
+	if (ret) {
+		if (stub_form)
+			*tramp_out = 0;
+		hk_inline_release(h);
+	}
+	return ret;
+}
+
 int __nocfi hk_inline_disable(struct hk_inline *h)
 {
 	/* the restore is a text write too, keep it off a concurrent install */

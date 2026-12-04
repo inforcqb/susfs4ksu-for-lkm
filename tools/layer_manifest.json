@@ -969,6 +969,11 @@
       "layer": "F",
       "phase": 14,
       "budget": 0
+    },
+    "kernel/susfs_stub_selftest.c": {
+      "layer": "legacy",
+      "phase": 0,
+      "budget": 999
     }
   },
   "header_contract": {

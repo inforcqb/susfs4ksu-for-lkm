@@ -127,3 +127,21 @@
 #undef STUB_DECIDE
 #undef STUB_TRAMP
 #undef STUB_SAVE
+
+/* ---- self-test target: a module-local function, used by susfs_stub_selftest ---- */
+
+#define STUB_NAME	susfs_stub_test
+#define STUB_KIND	STUB_KIND_ENTRY
+#define STUB_DECIDE	susfs_stub_test_decide
+#define STUB_TRAMP	susfs_stub_test_tramp
+#define STUB_SAVE	HK_SAVE_MIN3
+#define STUB_DENY	DENY_IMM
+#define STUB_DENY_IMM	-1
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+#undef STUB_DENY
+#undef STUB_DENY_IMM

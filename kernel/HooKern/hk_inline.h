@@ -133,6 +133,17 @@ struct hk_inline {
  * window of every live hook and refuses an install that overlaps one, -EBUSY names both
  * symbols, hk_inline_probe reports the length it would write and the same collision
  */
+/*
+ * the same install with the entry address given directly: for targets this module owns
+ * (self-test functions, internal callbacks) that have no kallsyms name to resolve.
+ */
+int hk_inline_hook_addr(struct hk_inline *h, const char *name,
+			unsigned long addr,
+			const char *wrapper_sym,
+			const unsigned int *offset,
+			const unsigned long *stub,
+			unsigned long *tramp_out);
+
 int hk_inline_hook(struct hk_inline *h, const char *sym,
 		   const char *wrapper_sym,
 		   const unsigned int *offset,

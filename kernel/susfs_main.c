@@ -276,6 +276,8 @@ static int susfs_load_layer(int id, bool fatal)
     return 0;
 }
 
+extern void susfs_stub_selftest_init(void);
+
 static int __init susfs_init(void)
 {
     int i;
@@ -328,6 +330,10 @@ static int __init susfs_init(void)
             return ret;
         }
     }
+
+    /* Same-template self-test: installs one stub on a module-local target and checks
+     * allow/deny/restore.  Runs once, never fatal - the real hooks are independent. */
+    susfs_stub_selftest_init();
 
     susfs_hook_map_report();
 
