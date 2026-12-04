@@ -33,16 +33,13 @@ __visible __nocfi noinline int susfs_stub_test_target(int a, int b, int c)
 {
 	int i, sum = a + b + c;
 
-	/* Keep the entry longer than the detour window even when the optimiser folds the
-	 * arithmetic below: eight nops are 32 bytes, more than the five instruction window,
-	 * so the relocator never finds a ret/br/b inside it. */
+	/* Keep the entry longer than the detour window: eight nops are 32 bytes, more than
+	 * the five instruction window, so the relocator never finds a ret/br/b inside it. */
 	asm volatile("nop; nop; nop; nop; nop; nop; nop; nop");
 	atomic_inc(&test_calls);
 	atomic_set(&test_args_seen, (a & 0xff) | ((b & 0xff) << 8) | ((c & 0xff) << 16));
 	for (i = 0; i < 3; i++)
 		sum += (a ^ b ^ c) + i;
-	for (i = 0; i < 3; i++)
-		sum ^= (sum << (i + 1)) + b;
 	return sum;
 }
 
