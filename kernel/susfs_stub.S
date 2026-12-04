@@ -1,0 +1,129 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * susfs_stub.S - every inline entry stub, expanded from one template (susfs_stub_impl.inc).
+ *
+ * The table below is the whole contract: one line per hook names the decision function,
+ * the trampoline variable and the save-set template (hk_inline.h).  The preprocessor
+ * expands only the stores/loads the template declares, so each hook pays exactly for the
+ * registers it declared and the runtime never tests a bitmap.
+ *
+ * This file emits the new-generation symbols (*_stub_<hook>); the call sites still use
+ * the old per-hook .S files until they are switched over.
+ */
+
+#define STUB_KIND_ENTRY	1
+#define STUB_KIND_RET	0
+#define DENY_W0		0xffff	/* return the decision's value in w0 */
+#define DENY_IMM	0x10000	/* return STUB_DENY_IMM instead */
+
+/* ---- entry stubs: decision first, deny returns, allow jumps into the trampoline ---- */
+
+#define STUB_NAME	susfs_stub_avc
+#define STUB_KIND	STUB_KIND_ENTRY
+#define STUB_DECIDE	susfs_avc_decide
+#define STUB_TRAMP	susfs_stub_avc_tramp
+#define STUB_SAVE	HK_SAVE_C_AS_SHADOW
+#define STUB_DENY	DENY_W0
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+#undef STUB_DENY
+
+#define STUB_NAME	susfs_stub_inode_perm
+#define STUB_KIND	STUB_KIND_ENTRY
+#define STUB_DECIDE	susfs_inode_perm_decide
+#define STUB_TRAMP	susfs_stub_inode_perm_tramp
+#define STUB_SAVE	HK_SAVE_MIN3
+#define STUB_DENY	DENY_W0
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+#undef STUB_DENY
+
+#define STUB_NAME	susfs_stub_hide_s
+#define STUB_KIND	STUB_KIND_ENTRY
+#define STUB_DECIDE	hide_syms_s_show_decide
+#define STUB_TRAMP	susfs_stub_hide_s_tramp
+#define STUB_SAVE	HK_SAVE_MIN2
+#define STUB_DENY	DENY_IMM
+#define STUB_DENY_IMM	0
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+#undef STUB_DENY
+#undef STUB_DENY_IMM
+
+#define STUB_NAME	susfs_stub_hide_m
+#define STUB_KIND	STUB_KIND_ENTRY
+#define STUB_DECIDE	hide_syms_m_show_decide
+#define STUB_TRAMP	susfs_stub_hide_m_tramp
+#define STUB_SAVE	HK_SAVE_MIN2
+#define STUB_DENY	DENY_IMM
+#define STUB_DENY_IMM	0
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+#undef STUB_DENY
+#undef STUB_DENY_IMM
+
+/* ---- ret stubs: run the original first, then let the decision rewrite the result ---- */
+
+#define STUB_NAME	susfs_stub_path_lookupat
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_path_lookupat_decide
+#define STUB_TRAMP	susfs_stub_path_lookupat_tramp
+#define STUB_SAVE	HK_SAVE_MIN
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
+#define STUB_NAME	susfs_stub_filename_lookup
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_filename_lookup_decide
+#define STUB_TRAMP	susfs_stub_filename_lookup_tramp
+#define STUB_SAVE	HK_SAVE_MIN3
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
+#define STUB_NAME	susfs_stub_path_openat
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_path_openat_decide
+#define STUB_TRAMP	susfs_stub_path_openat_tramp
+#define STUB_SAVE	HK_SAVE_MIN4
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
+#define STUB_NAME	susfs_stub_uname
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_uname_decide
+#define STUB_TRAMP	susfs_stub_uname_tramp
+#define STUB_SAVE	HK_SAVE_MIN
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
