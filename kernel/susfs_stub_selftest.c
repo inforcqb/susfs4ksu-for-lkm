@@ -52,9 +52,19 @@ void __init susfs_stub_selftest_init(void)
 		return;
 	}
 
-	rc = hk_inline_hook_addr(&ih, "susfs_stub_test_target",
-				 (unsigned long)susfs_stub_test_target,
-				 NULL, NULL, &stub, &susfs_stub_test_tramp);
+	/*
+	 * The module loader activates the ftrace fentry site at every function entry
+	 * (bti c; b:, 8 bytes), and the window rule refuses that branch.  The self-test
+	 * target is ours, so start the detour after the site; production hooks target
+	 * kernel symbols, whose entries carry only the inactive nop.
+	 */
+	{
+		unsigned int off = 8;
+
+		rc = hk_inline_hook_addr(&ih, "susfs_stub_test_target",
+					 (unsigned long)susfs_stub_test_target,
+					 NULL, &off, &stub, &susfs_stub_test_tramp);
+	}
 	if (rc) {
 		pr_err("susfs_stub_selftest: install failed %d\n", rc);
 		return;
