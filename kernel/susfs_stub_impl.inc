@@ -20,6 +20,11 @@
  * original return value at 160).  Only the number of instructions varies with the set.
  */
 
+/* .L labels are file scoped in the assembler, so every expansion needs its own */
+#define CAT_(a, b) a##b
+#define CAT(a, b) CAT_(a, b)
+#define DENY_LABEL CAT(STUB_NAME, _deny)
+
 	.text
 	.globl	STUB_NAME
 	.type	STUB_NAME, %function
@@ -89,7 +94,7 @@ STUB_NAME:
 #if STUB_DENY == DENY_IMM
 	mov	w0, #STUB_DENY_IMM
 #endif
-	cbnz	w0, .Ldeny
+	cbnz	w0, DENY_LABEL
 #if STUB_SAVE & HK_REG_X0
 	ldr	x0, [sp, #0]
 #endif
@@ -151,7 +156,7 @@ STUB_NAME:
 	ldr	x16, [x16]
 	add	sp, sp, #160
 	ret	x16
-.Ldeny:
+DENY_LABEL:
 	ldr	x30, [sp, #152]
 	add	sp, sp, #160
 	ret
