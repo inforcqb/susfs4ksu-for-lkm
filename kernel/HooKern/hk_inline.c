@@ -1260,14 +1260,12 @@ __nocfi int hk_inline_hook_addr(struct hk_inline *h, const char *name,
 	} else {
 		target = hk_resolve(wrapper_sym);
 		if (!target || !hk_ker_addr_ok(target)) {
-			pr_warn("[lkmhook] inline resolve %s failed
-", wrapper_sym);
+			pr_warn("[lkmhook] inline resolve %s failed\n", wrapper_sym);
 			return -ENODATA;
 		}
 	}
 	addr += off;
-	pr_info("[lkmhook] inline %s addr=0x%lx offset=%u%s
-",
+	pr_info("[lkmhook] inline %s addr=0x%lx offset=%u%s\n",
 		name, addr, off, stub_form ? " stub" : "");
 	ret = hk_inline_own(h, name, addr, HK_INLINE_PATCH_LEN);
 	if (ret)
