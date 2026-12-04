@@ -8,8 +8,12 @@
  * susfs_stub_impl.inc with STUB_SAVE=HK_SAVE_MIN3, and the decision reads the saved window
  * exactly like the production decisions do.
  *
- * The check runs once at init: a failure is reported, never fatal - the real hooks are
- * independent of it.
+ * The target is `naked`: a normal function body starts with the ftrace patch site
+ * (nop + b), and hk_inline_short() refuses a window that contains that branch (correctly -
+ * it is not a return, but it is a jump out of the window).  A naked function emits exactly
+ * the bytes written here, so the entry stays inside the relocator's rules.
+ *
+ * The check runs once at init: a failure is reported, never fatal.
  */
 
 #include <linux/kernel.h>
@@ -21,22 +25,18 @@
 extern void susfs_stub_test(void);
 extern unsigned long susfs_stub_test_tramp;
 
-static atomic_t test_calls = ATOMIC_INIT(0);
 static atomic_t test_decide_calls = ATOMIC_INIT(0);
-static atomic_t test_args_seen = ATOMIC_INIT(0);
 
-/* The target keeps a stable entry: __visible keeps the symbol, noinline keeps the body
- * out of the caller, __nocfi keeps the indirect call legal.  The body must be longer than
- * the detour window - a leaf that ends inside the first five instructions is refused by
- * hk_inline_short() (correctly: there would be nothing to relocate). */
-__visible __nocfi noinline int susfs_stub_test_target(int a, int b, int c)
+/* a=w0, b=w1, c=w2; eight nops keep the entry past the five instruction window, then
+ * the plain sum the checks expect. */
+__visible __nocfi noinline __attribute__((naked)) int
+susfs_stub_test_target(int a, int b, int c)
 {
-	/* Keep the entry longer than the detour window: eight nops are 32 bytes, more than
-	 * the five instruction window, so the relocator never finds a ret/br/b inside it. */
-	asm volatile("nop; nop; nop; nop; nop; nop; nop; nop");
-	atomic_inc(&test_calls);
-	atomic_set(&test_args_seen, (a & 0xff) | ((b & 0xff) << 8) | ((c & 0xff) << 16));
-	return a + b + c;
+	asm volatile(
+		"nop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
+		"add\tw0, w0, w1\n"
+		"add\tw0, w0, w2\n"
+		"ret\n");
 }
 
 /* The decision runs over the saved window: [0]=a, [1]=b, [2]=c. */
@@ -84,7 +84,6 @@ void __init susfs_stub_selftest_init(void)
 	if (ret != 6)
 		pr_err("susfs_stub_selftest: restored call returned %d, expected 6\n", ret);
 
-	pr_info("susfs_stub_selftest: PASS (calls=%d decide=%d args=%06x)\n",
-		atomic_read(&test_calls), atomic_read(&test_decide_calls),
-		atomic_read(&test_args_seen));
+	pr_info("susfs_stub_selftest: PASS (decide calls=%d)\n",
+		atomic_read(&test_decide_calls));
 }
