@@ -47,6 +47,33 @@ __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 static int selftest_enable;
 module_param_named(selftest, selftest_enable, int, 0644);
 
+/*
+ * Where the real body starts: the module loader inserts bti c and activates the ftrace
+ * fentry site at every function entry (bti c; nop/nop, or bti c; mov x9,x9; b).  The
+ * detour has to start after both, or the window rule sees a branch it cannot replay.
+ * Unknown shapes fall back to 0 (the original entry).
+ */
+static unsigned int selftest_body_offset(unsigned long addr)
+{
+	u32 w0 = READ_ONCE(*(u32 *)(addr + 0));
+	u32 w1 = READ_ONCE(*(u32 *)(addr + 4));
+	u32 w2 = READ_ONCE(*(u32 *)(addr + 8));
+
+	pr_info("susfs_stub_selftest: entry %08x %08x %08x
+", w0, w1, w2);
+
+	if (w0 != 0xD503245F)			/* no bti c */
+		return 0;
+	if ((w1 & 0xFC000000) == 0x14000000)	/* b __fentry__: 1-slot site */
+		return 8;
+	if (w1 == 0xD503201F) {			/* nop: check the second site slot */
+		if ((w2 & 0xFC000000) == 0x14000000 || w2 == 0xAA0903E9)
+			return 12;
+		return 8;
+	}
+	return 4;				/* bti c only */
+}
+
 void __init susfs_stub_selftest_init(void)
 {
 	struct hk_inline ih = { .name = "susfs_stub_selftest" };
@@ -68,9 +95,15 @@ void __init susfs_stub_selftest_init(void)
 	 * target is ours, so start the detour after the site; production hooks target
 	 * kernel symbols, whose entries carry only the inactive nop.
 	 */
-	rc = hk_inline_hook_addr(&ih, "susfs_stub_test_target",
-				 (unsigned long)susfs_stub_test_target,
-				 NULL, NULL, &stub, &susfs_stub_test_tramp);
+	{
+		unsigned int off = selftest_body_offset((unsigned long)susfs_stub_test_target);
+
+		pr_info("susfs_stub_selftest: body offset %u
+", off);
+		rc = hk_inline_hook_addr(&ih, "susfs_stub_test_target",
+					 (unsigned long)susfs_stub_test_target,
+					 NULL, &off, &stub, &susfs_stub_test_tramp);
+	}
 	if (rc) {
 		pr_err("susfs_stub_selftest: install failed %d\n", rc);
 		return;
