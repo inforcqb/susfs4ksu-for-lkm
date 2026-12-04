@@ -27,17 +27,9 @@ extern unsigned long susfs_stub_test_tramp;
 
 static atomic_t test_decide_calls = ATOMIC_INIT(0);
 
-/* a=w0, b=w1, c=w2; eight nops keep the entry past the five instruction window, then
- * the plain sum the checks expect. */
-__visible __nocfi noinline __attribute__((naked)) int
-susfs_stub_test_target(int a, int b, int c)
-{
-	asm volatile(
-		"nop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n"
-		"add\tw0, w0, w1\n"
-		"add\tw0, w0, w2\n"
-		"ret\n");
-}
+/* The target lives in susfs_stub.S: the compiler wraps every C function entry in the
+ * ftrace patch site (nop + b) and the window rule correctly refuses that branch. */
+extern int susfs_stub_test_target(int a, int b, int c);
 
 /* The decision runs over the saved window: [0]=a, [1]=b, [2]=c. */
 __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)

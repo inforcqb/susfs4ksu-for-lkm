@@ -145,3 +145,24 @@
 #undef STUB_SAVE
 #undef STUB_DENY
 #undef STUB_DENY_IMM
+
+/* ---- self-test target: assembly, so the compiler never wraps the entry in the
+ * ftrace patch site (nop + b), which the window rule would have to refuse ---- */
+
+	.text
+	.globl	susfs_stub_test_target
+	.type	susfs_stub_test_target, %function
+susfs_stub_test_target:
+	bti	c
+	nop
+	nop
+	nop
+	nop
+	nop
+	nop
+	nop
+	nop
+	add	w0, w0, w1
+	add	w0, w0, w2
+	ret
+	.size	susfs_stub_test_target, . - susfs_stub_test_target
