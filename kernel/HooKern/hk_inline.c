@@ -895,8 +895,9 @@ static unsigned long *hk_pte_of(unsigned long addr)
  * a short function cannot survive, so the window is judged before anything is
  * written and the caller is told to take the breakpoint route instead
  */
-static int hk_inline_short(const u32 *win, unsigned int words)
+static int hk_inline_short(const u32 *win, unsigned int words, unsigned long addr)
 {
+	unsigned long fentry = hk_resolve("__fentry__");
 	unsigned int i;
 
 	for (i = 0; i < words; i++) {
@@ -904,6 +905,19 @@ static int hk_inline_short(const u32 *win, unsigned int words)
 		bool br = (win[i] & 0xFFFFFC1F) == 0xD61F0000;
 		bool b = (win[i] & 0xFC000000) == 0x14000000;
 
+		/*
+		 * A module function entry carries the ftrace fentry site: b __fentry__.
+		 * That branch is a tail call whose thunk returns to entry+8, so replaying
+		 * it in the trampoline lands back in the function body - the same shape as
+		 * replaying paciasp.  Every other branch still ends the window.
+		 */
+		if (b && fentry) {
+			s32 imm = (s32)(win[i] << 6) >> 6;
+			unsigned long tgt = addr + i * 4 + (long)imm * 4;
+
+			if (tgt == fentry)
+				continue;
+		}
 		if ((ret || br || b) && i + 1 < words)
 			return -EOPNOTSUPP;
 	}
@@ -1032,7 +1046,7 @@ static __nocfi int hk_inline_apply(struct hk_inline *h, const char *sym,
 		h->saved[i * 4 + 2] = (saved[i] >> 16) & 0xFF;
 		h->saved[i * 4 + 3] = (saved[i] >> 24) & 0xFF;
 	}
-	ret = hk_inline_short(saved, HK_INLINE_ENTRY_MAX);
+	ret = hk_inline_short(saved, HK_INLINE_ENTRY_MAX, addr);
 	if (ret) {
 		pr_warn("[lkmhook] inline %s is shorter than the window, breakpoint route\n",
 			sym);
