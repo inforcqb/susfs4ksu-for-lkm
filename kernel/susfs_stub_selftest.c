@@ -59,8 +59,7 @@ static unsigned int selftest_body_offset(unsigned long addr)
 	u32 w1 = READ_ONCE(*(u32 *)(addr + 4));
 	u32 w2 = READ_ONCE(*(u32 *)(addr + 8));
 
-	pr_info("susfs_stub_selftest: entry %08x %08x %08x
-", w0, w1, w2);
+	pr_info("susfs_stub_selftest: entry %08x %08x %08x\n", w0, w1, w2);
 
 	if (w0 != 0xD503245F)			/* no bti c */
 		return 0;
@@ -98,8 +97,7 @@ void __init susfs_stub_selftest_init(void)
 	{
 		unsigned int off = selftest_body_offset((unsigned long)susfs_stub_test_target);
 
-		pr_info("susfs_stub_selftest: body offset %u
-", off);
+		pr_info("susfs_stub_selftest: body offset %u\n", off);
 		rc = hk_inline_hook_addr(&ih, "susfs_stub_test_target",
 					 (unsigned long)susfs_stub_test_target,
 					 NULL, &off, &stub, &susfs_stub_test_tramp);
