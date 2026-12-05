@@ -47,7 +47,7 @@ static int selftest_orig_show(struct seq_file *m, void *v)
 __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 {
 	atomic_inc(&test_decide_calls);
-	pr_info("susfs_stub_selftest: decide entered (a=%d)
+	pr_info("susfs_stub_selftest: decide entered (deny=%d)
 ", selftest_deny);
 	if (selftest_deny)
 		return 1;	/* deny: the stub returns STUB_DENY_IMM (-1) */
