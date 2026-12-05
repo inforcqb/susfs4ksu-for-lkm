@@ -2,18 +2,18 @@
 /*
  * susfs_stub_selftest.c - exercise the unified entry stub through a kernel structure.
  *
- * A module-local function cannot be an inline target: the loader thunk-ises every module
- * function entry (bti c; b __fentry__) and the entry address no longer points at a body
- * that can be patched (measured on the 5.15 device).  So the stub is reached the other
- * way - as a function pointer in a structure, which is how the TABLE backend hooks
- * seq_operations: /proc/susfs_stub_selftest is created with its show callback pointing at
- * susfs_stub_test, and the trampoline is set by hand to our own show function.
+ * A module function's symbol address is not its body: the loader gives every function a
+ * KCFI entry stub (bti c; b <body>), so (unsigned long)func points at the stub.  The
+ * self-test resolves the body from that b, installs susfs_stub_test on it, and drives the
+ * stub from a proc_ops show callback:
  *
- * Reading the node then runs: kernel -> ops.show = stub -> save/decide/restore -> trampoline
- * (our show).  The `deny` module parameter makes the decision refuse, which must turn the
- * read into -1 instead of reaching the body.
+ *   read /proc/stub_selftest -> single_open's show = stub
+ *     -> save/decide -> allow -> trampoline (hk-generated replay of the body entry)
+ *     -> selftest_orig_show body -> "body reached"
  *
- * Off by default (selftest=1).
+ * The `deny` parameter makes the decision refuse and the read returns -1.
+ *
+ * Off by default (selftest=1); exit removes the node and disables the hook.
  */
 
 #include <linux/kernel.h>
@@ -35,10 +35,13 @@ module_param_named(selftest, selftest_enable, int, 0644);
 module_param_named(deny, selftest_deny, int, 0644);
 
 static struct proc_dir_entry *selftest_node;
+static struct hk_inline selftest_hook = { .name = "susfs_stub_selftest" };
 
-/* the trampoline target: the real show callback */
+/* The trampoline target: the real show callback.  hk replays this function's body entry,
+ * so the stub's allow path lands in the body below. */
 static int selftest_orig_show(struct seq_file *m, void *v)
 {
+	pr_info("susfs_stub_selftest: body entered\n");
 	seq_puts(m, "susfs_stub_selftest: body reached\n");
 	return 0;
 }
@@ -53,8 +56,16 @@ __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 	return 0;		/* allow: restore and run the trampoline */
 }
 
-/* single_open takes the show callback as a function pointer: hand it the stub, with the
- * trampoline (the real show) set by hand - the same shape as a TABLE hook on seq_ops. */
+/* Resolve the body from the KCFI entry stub: at +4 there is b <body>. */
+static unsigned long selftest_body_addr(unsigned long addr)
+{
+	u32 w = READ_ONCE(*(u32 *)(addr + 4));
+
+	if ((w & 0xFC000000) != 0x14000000)
+		return addr;	/* not a stub, use the address as is */
+	return (unsigned long)(addr + 4 + (long)((s32)(w << 6) >> 6) * 4);
+}
+
 static int selftest_open(struct inode *inode, struct file *file)
 {
 	int rc;
@@ -74,17 +85,30 @@ static const struct proc_ops selftest_ops = {
 
 void __init susfs_stub_selftest_init(void)
 {
+	unsigned long stub = (unsigned long)susfs_stub_test;
+	unsigned long body;
+	int rc;
+
 	if (!selftest_enable)
 		return;
 
-	susfs_stub_test_tramp = (unsigned long)selftest_orig_show;
+	body = selftest_body_addr((unsigned long)selftest_orig_show);
+	pr_info("susfs_stub_selftest: thunk %px -> body %px\n",
+		(void *)selftest_orig_show, (void *)body);
+
+	rc = hk_inline_hook_addr(&selftest_hook, "selftest_orig_show", body,
+				 NULL, NULL, &stub, &susfs_stub_test_tramp);
+	if (rc) {
+		pr_err("susfs_stub_selftest: hook failed %d\n", rc);
+		return;
+	}
+
 	selftest_node = proc_create("stub_selftest", 0444, NULL, &selftest_ops);
 	if (!selftest_node) {
 		pr_err("susfs_stub_selftest: proc_create failed\n");
 		return;
 	}
-	pr_info("susfs_stub_selftest: /proc/susfs_stub_selftest ready (cat it; deny=%d)\n",
-		selftest_deny);
+	pr_info("susfs_stub_selftest: /proc/stub_selftest ready (deny=%d)\n", selftest_deny);
 }
 
 void __exit susfs_stub_selftest_exit(void)
@@ -93,4 +117,6 @@ void __exit susfs_stub_selftest_exit(void)
 		proc_remove(selftest_node);
 		selftest_node = NULL;
 	}
+	hk_inline_disable(&selftest_hook);
+	hk_inline_free(&selftest_hook);
 }
