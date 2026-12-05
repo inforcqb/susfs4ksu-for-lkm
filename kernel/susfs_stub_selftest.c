@@ -72,7 +72,7 @@ void __init susfs_stub_selftest_init(void)
 		return;
 
 	susfs_stub_test_tramp = (unsigned long)selftest_orig_show;
-	selftest_node = proc_create("susfs_stub_selftest", 0444, NULL, &selftest_ops);
+	selftest_node = proc_create("stub_selftest", 0444, NULL, &selftest_ops);
 	if (!selftest_node) {
 		pr_err("susfs_stub_selftest: proc_create failed\n");
 		return;
