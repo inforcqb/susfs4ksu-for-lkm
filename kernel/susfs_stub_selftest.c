@@ -25,7 +25,7 @@
 #include "susfs_hooks.h"
 #include "HooKern/hk_inline.h"
 
-extern void susfs_stub_test(void);
+extern int susfs_stub_test(struct seq_file *m, void *v);
 extern unsigned long susfs_stub_test_tramp;
 
 static atomic_t test_decide_calls = ATOMIC_INIT(0);
@@ -52,9 +52,18 @@ __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 	return 0;		/* allow: restore and run the trampoline */
 }
 
-/* proc_ops.proc_show points straight at the stub; the trampoline is set by hand. */
+/* single_open takes the show callback as a function pointer: hand it the stub, with the
+ * trampoline (the real show) set by hand - the same shape as a TABLE hook on seq_ops. */
+static int selftest_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, susfs_stub_test, NULL);
+}
+
 static const struct proc_ops selftest_ops = {
-	.proc_show = (int (*)(struct seq_file *, void *))susfs_stub_test,
+	.proc_open = selftest_open,
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
 };
 
 void __init susfs_stub_selftest_init(void)
