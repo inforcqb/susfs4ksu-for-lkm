@@ -166,3 +166,19 @@ susfs_stub_test_target:
 	add	w0, w0, w2
 	ret
 	.size	susfs_stub_test_target, . - susfs_stub_test_target
+
+/* ---- debug surface: hook any kernel symbol, count its calls ---- */
+
+#define STUB_NAME	susfs_stub_debug
+#define STUB_KIND	STUB_KIND_ENTRY
+#define STUB_DECIDE	susfs_stub_debug_decide
+#define STUB_TRAMP	susfs_stub_debug_tramp
+#define STUB_SAVE	HK_SAVE_FULL
+#define STUB_DENY	DENY_W0
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+#undef STUB_DENY

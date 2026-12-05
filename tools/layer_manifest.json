@@ -974,6 +974,11 @@
       "layer": "legacy",
       "phase": 0,
       "budget": 999
+    },
+    "kernel/susfs_stub_debug.c": {
+      "layer": "legacy",
+      "phase": 0,
+      "budget": 999
     }
   },
   "header_contract": {
