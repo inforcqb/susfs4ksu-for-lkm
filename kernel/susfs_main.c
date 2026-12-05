@@ -277,6 +277,7 @@ static int susfs_load_layer(int id, bool fatal)
 }
 
 extern void susfs_stub_selftest_init(void);
+extern void __exit susfs_stub_selftest_exit(void);
 
 static int __init susfs_init(void)
 {
@@ -366,6 +367,7 @@ static int __init susfs_init(void)
 
 static void __exit susfs_exit(void)
 {
+    susfs_stub_selftest_exit();
     susfs_layers_down((int)ARRAY_SIZE(susfs_layers) - 1);
     susfs_hook_engine_exit();
     SUSFS_LOGI("susfs_guard_lkm: exit\n");
