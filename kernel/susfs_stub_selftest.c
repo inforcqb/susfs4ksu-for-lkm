@@ -47,6 +47,8 @@ static int selftest_orig_show(struct seq_file *m, void *v)
 __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 {
 	atomic_inc(&test_decide_calls);
+	pr_info("susfs_stub_selftest: decide entered (a=%d)
+", selftest_deny);
 	if (selftest_deny)
 		return 1;	/* deny: the stub returns STUB_DENY_IMM (-1) */
 	return 0;		/* allow: restore and run the trampoline */
@@ -56,7 +58,14 @@ __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
  * trampoline (the real show) set by hand - the same shape as a TABLE hook on seq_ops. */
 static int selftest_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, susfs_stub_test, NULL);
+	int rc;
+
+	pr_info("susfs_stub_selftest: open entered
+");
+	rc = single_open(file, susfs_stub_test, NULL);
+	pr_info("susfs_stub_selftest: single_open -> %d
+", rc);
+	return rc;
 }
 
 static const struct proc_ops selftest_ops = {
