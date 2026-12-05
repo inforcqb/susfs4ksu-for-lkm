@@ -47,8 +47,7 @@ static int selftest_orig_show(struct seq_file *m, void *v)
 __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 {
 	atomic_inc(&test_decide_calls);
-	pr_info("susfs_stub_selftest: decide entered (deny=%d)
-", selftest_deny);
+	pr_info("susfs_stub_selftest: decide entered (deny=%d)\n", selftest_deny);
 	if (selftest_deny)
 		return 1;	/* deny: the stub returns STUB_DENY_IMM (-1) */
 	return 0;		/* allow: restore and run the trampoline */
@@ -60,11 +59,9 @@ static int selftest_open(struct inode *inode, struct file *file)
 {
 	int rc;
 
-	pr_info("susfs_stub_selftest: open entered
-");
+	pr_info("susfs_stub_selftest: open entered\n");
 	rc = single_open(file, susfs_stub_test, NULL);
-	pr_info("susfs_stub_selftest: single_open -> %d
-", rc);
+	pr_info("susfs_stub_selftest: single_open -> %d\n", rc);
 	return rc;
 }
 
