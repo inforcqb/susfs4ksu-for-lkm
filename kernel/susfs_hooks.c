@@ -22,6 +22,7 @@
 #include <linux/kernel.h>
 #include <linux/bits.h>
 #include <linux/dcache.h>
+#include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/kprobes.h>
 #include <linux/seq_file.h>
@@ -632,9 +633,14 @@ static void uninstall_target(struct hook_target *t)
 		if (h && h->seq_op && h->seq_orig &&
 		    ksu_patch_text((void *)&h->seq_op->show, &h->seq_orig,
 				   sizeof(h->seq_orig),
-				   KSU_PATCH_TEXT_FLUSH_DCACHE))
-			pr_warn("susfs_hooks: %s table restore failed\n",
-				h->name);
+				   KSU_PATCH_TEXT_FLUSH_DCACHE)) {
+			/* The callback still points at this module.  Keeping installed set is
+			 * what makes susfs_hooks_exit() retry instead of letting the unload
+			 * proceed with a stale pointer. */
+			pr_err("susfs_hooks: %s table restore failed, keeping it installed\n",
+			       h->name);
+			return;
+		}
 	}
 	t->backend = BACKEND_NONE;
 	t->installed = false;
@@ -1001,4 +1007,29 @@ int susfs_hooks_init(void)
 
 void susfs_hooks_exit(void)
 {
+	unsigned int i;
+
+	/*
+	 * A TABLE restore can fail (ksu_patch_text); the target keeps installed set and
+	 * the callback still points into this module.  Retry until every one is back -
+	 * the unload must not finish while a stale callback could still be invoked
+	 * (hk_exit_block does the same for the inline backend).
+	 */
+	for (;;) {
+		unsigned int live = 0;
+
+		for (i = 0; i < SUSFS_HOOK_TARGET_COUNT; i++) {
+			struct hook_target *t = &targets[i];
+
+			if (!t->installed || t->backend != BACKEND_TABLE)
+				continue;
+			uninstall_target(t);
+			if (t->installed)
+				live++;
+		}
+		if (!live)
+			break;
+		pr_warn("susfs_hooks: %u table restore(s) still pending\n", live);
+		ssleep(60);
+	}
 }
