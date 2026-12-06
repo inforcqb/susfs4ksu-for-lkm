@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     with tempfile.TemporaryDirectory() as directory:
         d = Path(directory)
-        (d / "susfs_insmod").write_bytes(b"")
+        (d / "susfs_insmod").write_bytes(b"mock-loader")
         kmis = ["android12-5.10", "android15-6.6", "android17-6.18"]
         for k in kmis:
             (d / f"susfs_guard_lkm-{k}.ko").write_bytes(b"mock")
@@ -63,9 +63,10 @@ def main():
             assert "3 arm64 KMIs, 5.4-6.6" in z.read("module.prop").decode()
 
         # What the caller gets wrong has to fail loudly, not land in the ZIP.
-        def run(ko_dir, tag="v0.0.0-test"):
+        def run(ko_dir, tag="v0.0.0-test", insmod=None):
             return subprocess.run([sys.executable, str(ROOT / "tools/pack_module.py"),
-                                   "--ko-dir", str(ko_dir), "--insmod", str(d / "susfs_insmod"),
+                                   "--ko-dir", str(ko_dir),
+                                   "--insmod", str(insmod or d / "susfs_insmod"),
                                    "--tag", tag, "--out", str(d / "x.zip")],
                                   capture_output=True, text=True)
 
@@ -76,6 +77,22 @@ def main():
         (bogus / "susfs_guard_lkm-gki.ko").write_bytes(b"mock")
         r = run(bogus)
         assert r.returncode != 0 and "unexpected KMI name" in r.stderr, r.stderr
+
+        # A truncated build leaves a right-named but empty artefact; neither the loader nor a
+        # .ko may be packed in that state (the flash would only fail later).
+        empty_loader = d / "empty-loader"
+        empty_loader.mkdir()
+        (empty_loader / "susfs_insmod").write_bytes(b"")
+        (empty_loader / "susfs_guard_lkm-android12-5.10.ko").write_bytes(b"mock")
+        r = run(empty_loader, insmod=empty_loader / "susfs_insmod")
+        assert r.returncode != 0 and "loader is empty" in r.stderr, r.stderr
+
+        empty_ko = d / "empty-ko"
+        empty_ko.mkdir()
+        (empty_ko / "susfs_insmod").write_bytes(b"mock-loader")
+        (empty_ko / "susfs_guard_lkm-android12-5.10.ko").write_bytes(b"")
+        r = run(empty_ko, insmod=empty_ko / "susfs_insmod")
+        assert r.returncode != 0 and "empty .ko" in r.stderr, r.stderr
         print("pack test ok")
 
 

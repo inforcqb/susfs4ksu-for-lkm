@@ -138,7 +138,7 @@ static struct susfs_layer {
     /* NOT fatal: this layer only decides whether KernelSU's predicate was found at load.
      * When it was not, the gates answer the pre-#34 way and every other layer still works - so a
      * failure here is a degradation, not a reason to refuse the module.  Skipping this init entirely
-     * (fail_layer=2) is safe for the same reason: the flag it sets defaults to the pre-#34 answer. */
+     * (fail_layer=3) is safe for the same reason: the flag it sets defaults to the pre-#34 answer. */
     { "ksu_umount_gate", susfs_ksu_umount_gate_init,	NULL,			false, -1 },
     { "ksu_allow_gate",	susfs_ksu_allow_gate_init,	NULL,			false, -1 },
     /* FATAL: every LSM layer below (sus_path first) inserts through this file's table hooks.
@@ -182,15 +182,15 @@ static struct susfs_layer {
 
 /* Diagnostic: make one layer's init fail, by 1-based index, to exercise the rollback path
  * on the device - a `fatal` layer failing must leave the load with nothing armed.
- * `fail_layer=2` skips the ksu_umount_gate init WITHOUT failing the load (that layer is not fatal),
+ * `fail_layer=3` skips the ksu_umount_gate init WITHOUT failing the load (that layer is not fatal),
  * which is safe only because its flag defaults to the pre-#34 answer - see ksu_umount_gate.c.
  *
  * Index map (keep this list and the fail_layer= references in tools/verify-gki.sh and the layer
  * comments in sync whenever a layer is inserted):
- *   1 fp_hook   2 ksu_umount_gate  3 ksu_allow_gate  4 lsm_hook  5 selinux_hide
- *   6 sus_path  7 create_gate  8 opath  9 dirent  10 uname  11 kstat  12 sus_map
- *   13 sus_mount  14 cmdline  15 open_redirect  16 enable_log  17 avc_spoof
- *   18 priority  19 supercall  20 hide_syms
+ *   1 fp_hook   2 hooks  3 ksu_umount_gate  4 ksu_allow_gate  5 lsm_hook  6 selinux_hide
+ *   7 sus_path  8 create_gate  9 opath  10 dirent  11 uname  12 kstat  13 sus_map
+ *   14 sus_mount  15 cmdline  16 open_redirect  17 enable_log  18 avc_spoof
+ *   19 priority  20 supercall  21 hide_syms
  */
 static int fail_layer;
 module_param_named(fail_layer, fail_layer, int, 0644);

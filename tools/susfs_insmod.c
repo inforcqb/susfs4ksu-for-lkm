@@ -1313,36 +1313,6 @@ static void probe_trigger_ns(void)
 		trigger_mount();
 }
 
-static int count_trace(const char *root)
-{
-	char path[256], needle[64];
-	static char trace[65536];
-	u64 total = 0, i, n;
-	sysarg fd;
-
-	probe_path(path, sizeof(path), root, "trace");
-	fd = xopen(path, O_RDONLY);
-	if (fd < 0)
-		return -1;
-	while (total < sizeof(trace)) {
-		sysarg r = sys6(SYS_read, fd, (sysarg)(trace + total),
-				(sysarg)(sizeof(trace) - total), 0, 0, 0);
-		if (r <= 0)
-			break;
-		total += (u64)r;
-	}
-	sys6(SYS_close, fd, 0, 0, 0, 0, 0);
-
-	for (i = 0; i < sizeof(hit_probes) / sizeof(hit_probes[0]); i++) {
-		n = 0;
-		for (u64 j = 0; hit_probes[i].event[j]; j++)
-			needle[n++] = hit_probes[i].event[j];
-		needle[n++] = ':'; needle[n] = 0;
-		hit_probes[i].count += (u32)count_sub(trace, total, needle, n);
-	}
-	return 0;
-}
-
 /* ---- SHA-256 (freestanding: no libc) ------------------------------------
  * The probe cache is bound to one device + one kernel build; the digest over
  * the whole file is what tells "this cache is intact" from "this file was
@@ -1591,7 +1561,7 @@ static int probe_map_store(const char *path, const u32 *bits, const char *kver,
 	return n == sizeof(m) ? 0 : -1;
 }
 
-/* Same as count_trace(), for a tracefs instance path.  A whole parallel run is
+/* Read a tracefs trace file and add its hits to the slot counters.  A whole parallel run is
  * larger than one chunk, so read until EOF and parse each chunk for every slot
  * (one read serves all slots, not one read per slot). */
 static int count_trace_path(const char *trace_path)
@@ -1765,6 +1735,44 @@ static void probe_inst_event(char *dst, u64 cap, const char *root, u32 wid,
 		dst[k] = 0;
 }
 
+/* Arm a private instance (pw0) for the phases that trigger from one thread: it starts
+ * with an empty buffer and its own tracing_on, so the system's trace and tracing_on are
+ * never touched. */
+static int probe_inst_arm(const char *root)
+{
+	char path[256], ep[320];
+	u64 idx;
+
+	probe_inst_path(path, sizeof(path), root, 0, "");
+	(void)sys6(SYS_unlinkat, AT_FDCWD, (sysarg)path, AT_REMOVEDIR, 0, 0, 0);
+	if (sys6(SYS_mkdirat, AT_FDCWD, (sysarg)path, 0755, 0, 0, 0) < 0)
+		return -1;
+	probe_inst_path(path, sizeof(path), root, 0, "trace");
+	(void)clear_path(path);
+	for (idx = 0; idx < PROBE_SLOT_COUNT; idx++) {
+		probe_inst_event(ep, sizeof(ep), root, 0, hit_probes[idx].event);
+		(void)write_path(ep, "1\n");
+	}
+	probe_inst_path(path, sizeof(path), root, 0, "tracing_on");
+	(void)write_path(path, "1\n");
+	return 0;
+}
+
+/* Stop and read the instance, optionally add its hits to the counters, then remove it. */
+static void probe_inst_release(const char *root, int count)
+{
+	char path[256];
+
+	probe_inst_path(path, sizeof(path), root, 0, "tracing_on");
+	(void)write_path(path, "0\n");
+	if (count) {
+		probe_inst_path(path, sizeof(path), root, 0, "trace");
+		(void)count_trace_path(path);
+	}
+	probe_inst_path(path, sizeof(path), root, 0, "");
+	(void)sys6(SYS_unlinkat, AT_FDCWD, (sysarg)path, AT_REMOVEDIR, 0, 0, 0);
+}
+
 /* One read buffer per worker: the workers read different instances at the
  * same time, so a shared static buffer would race with itself. */
 
@@ -1802,10 +1810,6 @@ static int probe_hits(void)
 	o_put(" threads=");
 	o_dec(probe_threads);
 	o_put("\n");
-	probe_path(path, sizeof(path), root, "tracing_on");
-	(void)write_path(path, "0\n");
-	probe_path(path, sizeof(path), root, "trace");
-	(void)clear_path(path);
 
 	/* A slot that cannot be armed is not a probe failure: its bit simply stays 0
 	 * while the other slots are still measured.  Only when nothing at all could be
@@ -1882,28 +1886,25 @@ static int probe_hits(void)
 	if (probe_threads <= 1) {
 		u64 round;
 
+		if (probe_inst_arm(root))
+			goto out;
 		for (round = 0; round < probe_rounds; round++) {
-			probe_path(path, sizeof(path), root, "trace");
+			probe_inst_path(path, sizeof(path), root, 0, "trace");
 			(void)clear_path(path);
-			probe_path(path, sizeof(path), root, "tracing_on");
-			(void)write_path(path, "1\n");
 			probe_trigger_cheap();
-			(void)write_path(path, "0\n");
-			if (count_trace(root))
-				goto out;
+			probe_inst_path(path, sizeof(path), root, 0, "trace");
+			(void)count_trace_path(path);
 		}
+		probe_inst_release(root, 0);
 	}
 
 	/* Namespace/mount triggers are destructive to a private mount namespace
-	 * only, so run them once after the repeated cheap triggers. */
-	probe_path(path, sizeof(path), root, "trace");
-	(void)clear_path(path);
-	probe_path(path, sizeof(path), root, "tracing_on");
-	(void)write_path(path, "1\n");
-	probe_trigger_ns();
-	(void)write_path(path, "0\n");
-	if (count_trace(root))
+	 * only, so run them once after the repeated cheap triggers.  They too go
+	 * through a private instance, never the system trace. */
+	if (probe_inst_arm(root))
 		goto out;
+	probe_trigger_ns();
+	probe_inst_release(root, 1);
 
 	for (i = 0; i < sizeof(hit_probes) / sizeof(hit_probes[0]); i++) {
 		o_put(P "probe ");
@@ -1912,7 +1913,8 @@ static int probe_hits(void)
 		o_dec(hit_probes[i].count);
 		o_put("\n");
 	}
-	probe_bits[0] = 0;
+	for (i = 0; i < SUSFS_HOOK_WORDS; i++)
+		probe_bits[i] = 0;
 	for (i = 0; i < sizeof(hit_probes) / sizeof(hit_probes[0]); i++) {
 		u64 word = i / 32, bit = i % 32;
 
@@ -2250,9 +2252,15 @@ void insmod_main(long argc, char **argv)
 			}
 		}
 		o_flush();
-		if (!reuse && !probe_bits[0] && !probe_bits[1]) {
-			o_put(P "probe produced an empty map; module falls back\n");
-			o_flush();
+		{
+			u32 w, any = 0;
+
+			for (w = 0; w < SUSFS_HOOK_WORDS; w++)
+				any |= probe_bits[w];
+			if (!reuse && !any) {
+				o_put(P "probe produced an empty map; module falls back\n");
+				o_flush();
+			}
 		}
 		if (patch_hook_map(img, (u64)size, shdrs, eh->e_shnum,
 				   symtab, strtab)) {

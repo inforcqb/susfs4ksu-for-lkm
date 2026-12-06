@@ -45,8 +45,15 @@ def main():
     kos = sorted(ko_dir.glob("susfs_guard_lkm-*.ko"))
     if not kos:
         raise SystemExit(f"no susfs_guard_lkm-*.ko in {ko_dir}")
+    # A truncated build artefact still has the right name; refusing it here is what keeps a
+    # module that cannot insmod out of a release ZIP (the flash would only fail later).
+    empty = [p for p in kos if p.stat().st_size == 0]
+    if empty:
+        raise SystemExit(f"empty .ko: {empty[0]}")
     if not insmod.is_file():
         raise SystemExit(f"loader not found: {insmod}")
+    if insmod.stat().st_size == 0:
+        raise SystemExit(f"loader is empty: {insmod}")
 
     kmis = [re.sub(r"^susfs_guard_lkm-|\.ko$", "", p.name) for p in kos]
     for kmi in kmis:
