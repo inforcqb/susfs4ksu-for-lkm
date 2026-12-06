@@ -1,0 +1,80 @@
+name: "❓ 使用求助 / Usage question"
+description: "安装、加载、KMI 选择、/proc 接口用法等使用问题 / Install, loading, KMI choice, or /proc interface usage"
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 先看文档，再提问 / Read first
+
+        - 安装与 KMI 对应关系：[README.md](https://github.com/inforcqb/susfs4ksu-for-lkm/blob/main/README.md) / [README.en.md](https://github.com/inforcqb/susfs4ksu-for-lkm/blob/main/README.en.md)
+        - `/proc` 接口的读写方式与取值范围：[PROC_INTERFACES.md](https://github.com/inforcqb/susfs4ksu-for-lkm/blob/main/PROC_INTERFACES.md)
+        - 官方 Telegram 群：[t.me/susfs4ksuforlkm](https://t.me/susfs4ksuforlkm)
+
+        如果是“加载失败 / 崩溃 / 接口行为异常”，请改用 **Bug 报告** 模板；这里适合“怎么用”的问题。
+        If this is a crash, load failure, or abnormal interface behavior, please use the **Bug report** form instead — this form is for "how do I use it" questions.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: "提交前检查 / Preflight"
+      options:
+        - label: "我已阅读 README 与 PROC_INTERFACES.md / I have read README and PROC_INTERFACES.md"
+          required: true
+        - label: "我已搜索过现有 issue 与讨论 / I searched existing issues and discussions"
+          required: true
+  - type: input
+    id: device_kernel
+    attributes:
+      label: "设备与内核 / Device and kernel"
+      description: "设备型号 + `uname -r` / device model + `uname -r`"
+      placeholder: "例如 / e.g. Pixel 7 (panther), 6.1.75-android14-11-g..."
+    validations:
+      required: true
+  - type: dropdown
+    id: kmi
+    attributes:
+      label: "KMI 变体 / KMI variant"
+      options:
+        - android12-5.10
+        - android13-5.10
+        - android13-5.15
+        - android14-5.15
+        - android14-6.1
+        - android15-6.6
+        - android16-6.12
+        - android17-6.18
+        - 不确定 / Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: "你的问题 / Your question"
+      description: "你想达成什么效果，卡在哪一步 / What you are trying to achieve and where you are stuck"
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: "已尝试的做法 / What you have tried"
+      description: "执行过的命令、写过的 /proc 值、参考过的文档 / Commands you ran, values you wrote to /proc, docs you followed"
+      value: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "相关输出 / Relevant output"
+      description: "命令的输出、`dmesg | grep -i susfs`、`ls /proc | grep susfs` 等 / command output, `dmesg | grep -i susfs`, `ls /proc | grep susfs`, etc."
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: "补充信息 / Additional context"
+    validations:
+      required: false

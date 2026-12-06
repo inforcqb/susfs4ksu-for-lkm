@@ -1,0 +1,150 @@
+name: "🐞 Bug 报告 / Bug report"
+description: "模块加载失败、SUSFS 接口异常、构建或刷入出错 / Module fails to load, SUSFS interfaces misbehave, build or flash errors"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 必填信息 / Required fields
+
+        提交 Bug 报告时必须填写以下 6 项，缺任何一项都会被要求补充或直接关闭：
+
+        **设备型号 · 内核版本 · 系统版本 · 模块版本 · 系统崩溃日志 · 出现 Bug 时的 boot 分区**
+
+        The following 6 items are **mandatory**: device model, kernel version, system version, module version, system crash log, and the boot partition in use when the bug appears.
+
+        ### 提交前请先自查 / Before submitting
+
+        - 本模块按 **KMI 变体** 分别构建（如 `susfs_guard_lkm-android14-6.1.ko`），**不同变体不能混用**。请确认你加载的 `.ko` 或刷入的 zip 与设备内核（`uname -r`）匹配。
+        - 请先搜索 [已有 issue](https://github.com/inforcqb/susfs4ksu-for-lkm/issues?q=is%3Aissue)，并阅读 [PROC_INTERFACES.md](https://github.com/inforcqb/susfs4ksu-for-lkm/blob/main/PROC_INTERFACES.md)。
+
+        This module is built **per KMI variant** and variants are **not interchangeable** — confirm the `.ko` / zip matches your device kernel. Please search existing issues and read `PROC_INTERFACES.md` first.
+  - type: input
+    id: device
+    attributes:
+      label: "设备型号 / Device model"
+      description: "品牌 + 型号 + 代号 / brand + model + codename"
+      placeholder: "例如 / e.g. Xiaomi 14 (houji)"
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: "内核版本 / Kernel version"
+      description: "`uname -r` 的完整输出（不是只写 6.1）/ full output of `uname -r`, not just the major version"
+      placeholder: "例如 / e.g. 6.1.75-android14-11-g1234567890ab"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: "系统版本 / System version"
+      description: "Android 版本 + 系统/ROM 版本号 + SDK，可附 `ro.build.display.id` / Android release + ROM build + SDK, optionally `ro.build.display.id`"
+      placeholder: "例如 / e.g. Android 14 (SDK 34), HyperOS 2.0.3.0.UNCCNXM"
+    validations:
+      required: true
+  - type: input
+    id: module_version
+    attributes:
+      label: "模块版本 / Module version"
+      description: "release tag、commit 或 .ko / zip 文件名 / release tag, commit, or the .ko / zip filename"
+      placeholder: "例如 / e.g. v0.9.0，susfs_guard_lkm-module-xxx-arm64.zip"
+    validations:
+      required: true
+  - type: textarea
+    id: crash_log
+    attributes:
+      label: "系统崩溃日志 / System crash log"
+      description: |
+        崩溃/重启时的完整日志，至少包含其中一项：`dmesg`、`cat /proc/last_kmsg`、pstore/ramoops（`ls /sys/fs/pstore`）、`logcat -b crash`、tombstone。
+        贴完整原始文本，不要只截图或只写“崩溃了”。
+        / Full raw log at crash or reboot: `dmesg`, `cat /proc/last_kmsg`, pstore/ramoops, `logcat -b crash`, or tombstone. Paste raw text, not just a screenshot or "it crashed".
+      render: shell
+      placeholder: "dmesg | grep -iE 'susfs|BUG|Oops|panic' / last_kmsg / pstore / logcat -b crash / tombstone"
+    validations:
+      required: true
+  - type: dropdown
+    id: boot_partition
+    attributes:
+      label: "出现 Bug 时的 boot 分区 / Boot partition in use"
+      description: |
+        出现 Bug 时正在使用的 boot 分区（刷 KernelSU/GKI 时写的是哪个槽）。
+        可用 `getprop ro.boot.slot_suffix` 查看当前槽位、`ls /dev/block/by-name | grep -E 'boot|init_boot'` 查看分区名；实际写的是 init_boot 或自定义分区请在补充信息里注明。
+        / Which boot partition (slot) was in use when the bug appeared. Check `getprop ro.boot.slot_suffix` and `ls /dev/block/by-name | grep -E 'boot|init_boot'`; note it in additional context if you actually flashed init_boot or a custom partition.
+      options:
+        - boot_a（A 槽 / slot A）
+        - boot_b（B 槽 / slot B）
+        - boot（单分区，无 A/B / single slot）
+        - 不确定 / Not sure
+        - 其他 / Other（在补充信息里说明 / explain in additional context）
+    validations:
+      required: true
+  - type: dropdown
+    id: kmi
+    attributes:
+      label: "KMI 变体 / KMI variant（选填 / optional）"
+      description: "你实际加载的 .ko 对应的变体 / the variant of the .ko you actually loaded"
+      options:
+        - android12-5.10
+        - android13-5.10
+        - android13-5.15
+        - android14-5.15
+        - android14-6.1
+        - android15-6.6
+        - android16-6.12
+        - android17-6.18
+        - 不确定 / Not sure
+    validations:
+      required: false
+  - type: dropdown
+    id: root_manager
+    attributes:
+      label: "Root 管理器 / Root manager（选填 / optional）"
+      description: "KernelSU 及其 fork / KernelSU and its forks"
+      options:
+        - KernelSU
+        - SukiSU-Ultra
+        - 其他 KernelSU fork / Other KernelSU fork
+        - 没有 KernelSU，使用 susfs_insmod / No KernelSU, using susfs_insmod
+        - 其他 / Other
+    validations:
+      required: false
+  - type: dropdown
+    id: load_method
+    attributes:
+      label: "加载方式 / Loading method（选填 / optional）"
+      options:
+        - 刷入 KernelSU 模块 zip，开机自动加载 / KernelSU module zip, auto-load at boot
+        - ksud insmod
+        - susfs_insmod
+        - 手动 insmod / Manual insmod
+        - 加载失败，未加载 / Failed to load
+    validations:
+      required: false
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: "问题描述 / What happened（选填 / optional）"
+      description: "实际现象、完整报错文本，以及你期望的结果 / Actual symptom, the exact error text, and what you expected"
+      placeholder: "例如 / e.g. 刷入后 /proc/susfs_* 不存在；dmesg 报 unknown symbol in module ..."
+    validations:
+      required: false
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: "复现步骤 / Steps to reproduce（选填 / optional）"
+      description: "尽量具体：执行的命令、涉及的路径、是否稳定复现 / Be specific: commands, paths, reproducible or not"
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: "补充信息 / Additional context（选填 / optional）"
+      description: "例如：系统是否已自带 SUSFS、是否修改过 kmi_override、是否启用 early_load、是否在官方 GKI 上复现 / e.g. built-in SUSFS present, kmi_override modified, early_load enabled, reproduces on stock GKI"
+    validations:
+      required: false
