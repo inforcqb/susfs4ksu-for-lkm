@@ -37,6 +37,69 @@
 
 #include "symbol_resolver.h"
 #include "btf_layout.h"
+
+/* Every static-call layout field is taken from the device BTF; a missing one refuses the
+ * install.  The compile-time struct only describes the tree the module was built against:
+ * the kernel's MAX_LSM_COUNT/hook order come from its SECURITY_* set, and r7's 6.12 oops
+ * walked past static_calls_table with exactly such a guess. */
+struct ksu_lsm_scall_layout {
+    size_t elem_size;
+    size_t key;
+    size_t trampoline;
+    size_t hl;
+    size_t hl_scalls;
+    size_t hl_lsmid;
+    size_t hl_list;
+    size_t hl_hook;
+    size_t lsmid_name;
+    size_t sck_func;
+    size_t table_size;
+    size_t count;
+    u32 members;
+    size_t slots_per_hook;
+};
+
+static struct ksu_lsm_scall_layout ksu_lsm_layout;
+static bool ksu_lsm_layout_ready;
+
+static int ksu_lsm_probe_scall_layout(void)
+{
+    struct ksu_lsm_scall_layout *l = &ksu_lsm_layout;
+
+    if (ksu_lsm_layout_ready)
+        return 0;
+    if (susfs_btf_layout_init() ||
+        susfs_btf_struct_size("lsm_static_call", &l->elem_size) ||
+        susfs_btf_struct_size("lsm_static_calls_table", &l->table_size) ||
+        susfs_btf_member_offset_any("lsm_static_call", "key", &l->key) ||
+        susfs_btf_member_offset_any("lsm_static_call", "trampoline", &l->trampoline) ||
+        susfs_btf_member_offset_any("lsm_static_call", "hl", &l->hl) ||
+        susfs_btf_member_offset_any("security_hook_list", "scalls", &l->hl_scalls) ||
+        susfs_btf_member_offset_any("security_hook_list", "lsmid", &l->hl_lsmid) ||
+        susfs_btf_member_offset_any("security_hook_list", "list", &l->hl_list) ||
+        susfs_btf_member_offset_any("security_hook_list", "hook", &l->hl_hook) ||
+        susfs_btf_member_offset_any("lsm_id", "name", &l->lsmid_name) ||
+        susfs_btf_member_offset_any("static_call_key", "func", &l->sck_func) ||
+        susfs_btf_struct_member_count("lsm_static_calls_table", &l->members) ||
+        !l->elem_size || !l->table_size || l->table_size % l->elem_size ||
+        !l->members || (l->table_size / l->elem_size) % l->members) {
+        pr_err("lsm_hook: static-call layout is not described by this device's BTF - refusing to guess it\n");
+        return -EOPNOTSUPP;
+    }
+    l->count = l->table_size / l->elem_size;
+    l->slots_per_hook = l->count / l->members;
+    if (!l->count || !l->slots_per_hook)
+        return -EOPNOTSUPP;
+    ksu_lsm_layout_ready = true;
+    return 0;
+}
+
+#define ksu_lsm_elem_size()    (ksu_lsm_layout.elem_size)
+#define ksu_lsm_hl(hl, field)  ((const char *)(hl) + ksu_lsm_layout.field)
+#define ksu_lsm_scall_key(s)   (*(void **)((char *)(s) + ksu_lsm_layout.key))
+#define ksu_lsm_scall_tramp(s) (*(void **)((char *)(s) + ksu_lsm_layout.trampoline))
+#define ksu_lsm_hl_of(p) ((p) ? (struct security_hook_list *)((char *)(p) - ksu_lsm_layout.hl_list) : NULL)
+
 #include "lsm_hook.h"
 #include "patch_memory.h"
 #include "susfs_log.h"
@@ -510,67 +573,6 @@ static __nocfi void ksu_lsm_call_scall_update(struct static_call_key *key, void 
 
 static unsigned long ksu_lsm_scan_end;
 
-/* Every static-call layout field is taken from the device BTF; a missing one refuses the
- * install.  The compile-time struct only describes the tree the module was built against:
- * the kernel's MAX_LSM_COUNT/hook order come from its SECURITY_* set, and r7's 6.12 oops
- * walked past static_calls_table with exactly such a guess. */
-struct ksu_lsm_scall_layout {
-    size_t elem_size;
-    size_t key;
-    size_t trampoline;
-    size_t hl;
-    size_t hl_scalls;
-    size_t hl_lsmid;
-    size_t hl_list;
-    size_t hl_hook;
-    size_t lsmid_name;
-    size_t sck_func;
-    size_t table_size;
-    size_t count;
-    u32 members;
-    size_t slots_per_hook;
-};
-
-static struct ksu_lsm_scall_layout ksu_lsm_layout;
-static bool ksu_lsm_layout_ready;
-
-static int ksu_lsm_probe_scall_layout(void)
-{
-    struct ksu_lsm_scall_layout *l = &ksu_lsm_layout;
-
-    if (ksu_lsm_layout_ready)
-        return 0;
-    if (susfs_btf_layout_init() ||
-        susfs_btf_struct_size("lsm_static_call", &l->elem_size) ||
-        susfs_btf_struct_size("lsm_static_calls_table", &l->table_size) ||
-        susfs_btf_member_offset_any("lsm_static_call", "key", &l->key) ||
-        susfs_btf_member_offset_any("lsm_static_call", "trampoline", &l->trampoline) ||
-        susfs_btf_member_offset_any("lsm_static_call", "hl", &l->hl) ||
-        susfs_btf_member_offset_any("security_hook_list", "scalls", &l->hl_scalls) ||
-        susfs_btf_member_offset_any("security_hook_list", "lsmid", &l->hl_lsmid) ||
-        susfs_btf_member_offset_any("security_hook_list", "list", &l->hl_list) ||
-        susfs_btf_member_offset_any("security_hook_list", "hook", &l->hl_hook) ||
-        susfs_btf_member_offset_any("lsm_id", "name", &l->lsmid_name) ||
-        susfs_btf_member_offset_any("static_call_key", "func", &l->sck_func) ||
-        susfs_btf_struct_member_count("lsm_static_calls_table", &l->members) ||
-        !l->elem_size || !l->table_size || l->table_size % l->elem_size ||
-        !l->members || (l->table_size / l->elem_size) % l->members) {
-        pr_err("lsm_hook: static-call layout is not described by this device's BTF - refusing to guess it\n");
-        return -EOPNOTSUPP;
-    }
-    l->count = l->table_size / l->elem_size;
-    l->slots_per_hook = l->count / l->members;
-    if (!l->count || !l->slots_per_hook)
-        return -EOPNOTSUPP;
-    ksu_lsm_layout_ready = true;
-    return 0;
-}
-
-#define ksu_lsm_elem_size()    (ksu_lsm_layout.elem_size)
-#define ksu_lsm_hl(hl, field)  ((const char *)(hl) + ksu_lsm_layout.field)
-#define ksu_lsm_scall_key(s)   (*(void **)((char *)(s) + ksu_lsm_layout.key))
-#define ksu_lsm_scall_tramp(s) (*(void **)((char *)(s) + ksu_lsm_layout.trampoline))
-#define ksu_lsm_hl_of(p) ((p) ? (struct security_hook_list *)((char *)(p) - ksu_lsm_layout.hl_list) : NULL)
 
 static int ksu_lsm_hook_update_scall(struct lsm_static_call *scall, void *value)
 {
