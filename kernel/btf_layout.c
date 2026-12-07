@@ -217,6 +217,28 @@ int susfs_btf_struct_size(const char *name, size_t *size)
     return 0;
 }
 
+/* Number of members of a struct, from the device BTF.  Used to derive how many static
+ * call rows the table has (vlen of a BTF_KIND_STRUCT is its member count). */
+int susfs_btf_struct_member_count(const char *name, u32 *count)
+{
+    u32 id, n = 0;
+    bool found = false;
+
+    for (id = 1; id < susfs_btf_count; id++) {
+        const struct btf_type *t = susfs_btf_type(id);
+        if (!susfs_btf_named(t, name, BTF_KIND_STRUCT))
+            continue;
+        if (found && n != (t->info & 0xffff))
+            return -EINVAL;
+        n = t->info & 0xffff;
+        found = true;
+    }
+    if (!found)
+        return -ENOENT;
+    *count = n;
+    return 0;
+}
+
 int susfs_btf_field_offset(const char *name, const char *member,
                           const char *type, size_t *offset)
 {

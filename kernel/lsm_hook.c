@@ -298,7 +298,7 @@ static int ksu_lsm_hook_head_by_identity(unsigned long heads_addr, struct ksu_ls
         }
         miss_run = 0;
 
-        for (e = hlist_entry_safe(first, struct security_hook_list, list);
+        for (e = ksu_lsm_hl_of(first);
              e && seen < KSU_LSM_HEAD_SCAN_ENTRIES; seen++) {
             void *next = NULL;
 
@@ -415,7 +415,7 @@ static int ksu_lsm_hook_insert_head(struct ksu_lsm_hook *hook, struct hlist_head
     struct security_hook_list *first_entry;
     int ret;
 
-    first_entry = hlist_entry_safe(first, struct security_hook_list, list);
+    first_entry = ksu_lsm_hl_of(first);
     if (!first_entry || first_entry->head != head) {
         pr_err("lsm_hook: %s: head %px changed under us, refusing to insert\n",
                 hook->head_name ?: "unknown", head);
@@ -511,17 +511,77 @@ static __nocfi void ksu_lsm_call_scall_update(struct static_call_key *key, void 
 static int ksu_lsm_hook_update_scall(struct lsm_static_call *scall, void *value)
 {
     if (ksu_static_call_update_fn) {
-        ksu_lsm_call_scall_update(scall->key, scall->trampoline, value);
+        ksu_lsm_call_scall_update(ksu_lsm_scall_key(scall), ksu_lsm_scall_tramp(scall), value);
         smp_wmb();
         return 0;
     }
 
-    __static_call_update(scall->key, scall->trampoline, value);
+    __static_call_update(ksu_lsm_scall_key(scall), ksu_lsm_scall_tramp(scall), value);
     smp_wmb();
     return 0;
 }
 
-#define KSU_LSM_SLOTS_PER_HOOK	MAX_LSM_COUNT
+/* Every static-call layout field is taken from the device BTF; a missing one refuses the
+ * install.  The compile-time struct only describes the tree the module was built against:
+ * the kernel's MAX_LSM_COUNT/hook order come from its SECURITY_* set, and r7's 6.12 oops
+ * walked past static_calls_table with exactly such a guess. */
+struct ksu_lsm_scall_layout {
+    size_t elem_size;
+    size_t key;
+    size_t trampoline;
+    size_t hl;
+    size_t hl_scalls;
+    size_t hl_lsmid;
+    size_t hl_list;
+    size_t hl_hook;
+    size_t lsmid_name;
+    size_t sck_func;
+    size_t table_size;
+    size_t count;
+    u32 members;
+    size_t slots_per_hook;
+};
+
+static struct ksu_lsm_scall_layout ksu_lsm_layout;
+static bool ksu_lsm_layout_ready;
+
+static int ksu_lsm_probe_scall_layout(void)
+{
+    struct ksu_lsm_scall_layout *l = &ksu_lsm_layout;
+
+    if (ksu_lsm_layout_ready)
+        return 0;
+    if (susfs_btf_layout_init() ||
+        susfs_btf_struct_size("lsm_static_call", &l->elem_size) ||
+        susfs_btf_struct_size("lsm_static_calls_table", &l->table_size) ||
+        susfs_btf_member_offset_any("lsm_static_call", "key", &l->key) ||
+        susfs_btf_member_offset_any("lsm_static_call", "trampoline", &l->trampoline) ||
+        susfs_btf_member_offset_any("lsm_static_call", "hl", &l->hl) ||
+        susfs_btf_member_offset_any("security_hook_list", "scalls", &l->hl_scalls) ||
+        susfs_btf_member_offset_any("security_hook_list", "lsmid", &l->hl_lsmid) ||
+        susfs_btf_member_offset_any("security_hook_list", "list", &l->hl_list) ||
+        susfs_btf_member_offset_any("security_hook_list", "hook", &l->hl_hook) ||
+        susfs_btf_member_offset_any("lsm_id", "name", &l->lsmid_name) ||
+        susfs_btf_member_offset_any("static_call_key", "func", &l->sck_func) ||
+        susfs_btf_struct_member_count("lsm_static_calls_table", &l->members) ||
+        !l->elem_size || !l->table_size || l->table_size % l->elem_size ||
+        !l->members || (l->table_size / l->elem_size) % l->members) {
+        pr_err("lsm_hook: static-call layout is not described by this device's BTF - refusing to guess it\n");
+        return -EOPNOTSUPP;
+    }
+    l->count = l->table_size / l->elem_size;
+    l->slots_per_hook = l->count / l->members;
+    if (!l->count || !l->slots_per_hook)
+        return -EOPNOTSUPP;
+    ksu_lsm_layout_ready = true;
+    return 0;
+}
+
+#define ksu_lsm_elem_size()    (ksu_lsm_layout.elem_size)
+#define ksu_lsm_hl(hl, field)  ((const char *)(hl) + ksu_lsm_layout.field)
+#define ksu_lsm_scall_key(s)   (*(void **)((char *)(s) + ksu_lsm_layout.key))
+#define ksu_lsm_scall_tramp(s) (*(void **)((char *)(s) + ksu_lsm_layout.trampoline))
+#define ksu_lsm_hl_of(p) ((p) ? (struct security_hook_list *)((char *)(p) - ksu_lsm_layout.hl_list) : NULL)
 
 static unsigned long ksu_lsm_scalls_addr;
 
@@ -630,24 +690,15 @@ static int ksu_lsm_fn_is_selinux_hook(void *fn, const char *member, void *expect
  * points back at itself, and `hl->hook.<member>` is the same word for all 13 hooks because `hook`
  * is a union whose members all sit at offset 0.  So the slot is found by the one thing that does
  * identify it: the address kallsyms has for `selinux_<member>`. */
-#define KSU_LSM_SCAN_MAX	(64 * 1024)
-
-static unsigned long ksu_lsm_scan_end;	/* 0 = not resolved yet, ~0UL = no neighbour available */
-
 static unsigned long ksu_lsm_scalls_end(void)
 {
-    unsigned long next;
-
-    if (!ksu_lsm_scan_end) {
-        next = find_kernel_symbol_exact("lsm_active_cnt");
-        ksu_lsm_scan_end = (next > ksu_lsm_scalls_addr &&
-                            next - ksu_lsm_scalls_addr < KSU_LSM_SCAN_MAX) ? next : ~0UL;
-        if (ksu_lsm_scan_end == ~0UL)
-            pr_warn("lsm_hook: lsm_active_cnt is not next to static_calls_table - the slot scan is truncated at %d bytes, so a slot beyond that would not be found\n",
-                    KSU_LSM_SCAN_MAX);
-    }
-
-    return ksu_lsm_scan_end == ~0UL ? ksu_lsm_scalls_addr + KSU_LSM_SCAN_MAX : ksu_lsm_scan_end;
+    /* The table's extent comes from the device BTF (table size / element size); the old
+     * "next symbol is lsm_active_cnt" guess only bounded the walk and still let a
+     * mis-sized element step past the array. */
+    if (!ksu_lsm_scan_end && ksu_lsm_scalls_addr)
+        ksu_lsm_scan_end = ksu_lsm_scalls_addr +
+                           ksu_lsm_layout.count * ksu_lsm_elem_size();
+    return ksu_lsm_scan_end;
 }
 
 /* Is @s an occupied slot whose SELinux entry is worth looking at?  Scan-friendly: anything that
@@ -665,8 +716,9 @@ static void ksu_lsm_slot_selinux(struct lsm_static_call *s, struct ksu_lsm_hook 
     *hl_out = NULL;
     *cur_out = NULL;
 
-    if (ksu_lsm_read_ptr(&s->key, &key) || ksu_lsm_read_ptr(&s->trampoline, &tramp) ||
-        ksu_lsm_read_ptr(&s->hl, &hl))
+    if (ksu_lsm_read_ptr((const char *)s + ksu_lsm_layout.key, &key) ||
+        ksu_lsm_read_ptr((const char *)s + ksu_lsm_layout.trampoline, &tramp) ||
+        ksu_lsm_read_ptr((const char *)s + ksu_lsm_layout.hl, &hl))
         return;
     if (!key || !hl)
         return;			/* empty: no LSM implements this hook in this slot */
@@ -674,15 +726,15 @@ static void ksu_lsm_slot_selinux(struct lsm_static_call *s, struct ksu_lsm_hook 
         (tramp && !ksu_lsm_kptr_plausible(tramp)))
         return;
 
-    if (ksu_lsm_read_ptr((const char *)hl + offsetof(struct security_hook_list, scalls), &scalls))
+    if (ksu_lsm_read_ptr((const char *)hl + ksu_lsm_layout.hl_scalls, &scalls))
         return;
     if ((unsigned long)scalls < ksu_lsm_scalls_addr || (unsigned long)scalls >= end ||
         ((unsigned long)scalls & (sizeof(void *) - 1)))
         return;			/* not an array inside the table: not a slot we can reason about */
 
-    if (ksu_lsm_read_ptr((const char *)hl + offsetof(struct security_hook_list, lsmid), &lsmid) ||
+    if (ksu_lsm_read_ptr((const char *)hl + ksu_lsm_layout.hl_lsmid, &lsmid) ||
         !ksu_lsm_kptr_plausible(lsmid) ||
-        ksu_lsm_read_ptr((const char *)lsmid + offsetof(struct lsm_id, name), &namep) ||
+        ksu_lsm_read_ptr((const char *)lsmid + ksu_lsm_layout.lsmid_name, &namep) ||
         !ksu_lsm_kptr_plausible(namep) ||
         copy_from_kernel_nofault(namebuf, namep, 8))
         return;
@@ -690,7 +742,7 @@ static void ksu_lsm_slot_selinux(struct lsm_static_call *s, struct ksu_lsm_hook 
     if (strncmp(namebuf, "selinux", 8) != 0)
         return;			/* capability, safesetid, landlock, bpf-lsm, ... */
 
-    if (ksu_lsm_read_ptr((const char *)key + offsetof(struct static_call_key, func), &cur) ||
+    if (ksu_lsm_read_ptr((const char *)key + ksu_lsm_layout.sck_func, &cur) ||
         ksu_lsm_read_ptr((const char *)hl + hook->hook_offset, &hookfn) ||
         !cur || !hookfn || cur != hookfn)
         return;			/* mid-update, or not the shape of a static call */
@@ -721,8 +773,8 @@ static void ksu_lsm_scan_slot(struct ksu_lsm_hook *hook, const unsigned long *ad
     *ambiguous_out = NULL;
     *scanned_out = 0;
 
-    for (p = ksu_lsm_scalls_addr; p + sizeof(struct lsm_static_call) <= end;
-         p += sizeof(struct lsm_static_call)) {
+    for (p = ksu_lsm_scalls_addr; p + ksu_lsm_elem_size() <= end;
+         p += ksu_lsm_elem_size()) {
         struct security_hook_list *hl;
         bool hit = false;
         void *cur;
@@ -776,7 +828,7 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
             return -ENOENT;
         }
         SUSFS_LOGI("lsm_hook: static_calls_table at %px (%d slots per hook)\n",
-                (void *)ksu_lsm_scalls_addr, (int)KSU_LSM_SLOTS_PER_HOOK);
+                (void *)ksu_lsm_scalls_addr, (int)ksu_lsm_layout.slots_per_hook);
     }
 
     snprintf(want, sizeof(want), "selinux_%s", hook->head_name);
@@ -810,7 +862,7 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
             static bool off_mismatch_reported;
             unsigned long idx = (unsigned long)(chosen -
                                   (struct lsm_static_call *)ksu_lsm_scalls_addr);
-            unsigned long off = hook->head_offset / sizeof(struct lsm_static_call);
+            unsigned long off = hook->head_offset / ksu_lsm_elem_size();
 
             /* Expected on a kernel whose MAX_LSM_COUNT or hook order differs from the tree this
              * module was built against - which is the whole reason for the scan - so it is said
@@ -818,7 +870,7 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
             if (idx != off) {
                 if (!off_mismatch_reported)
                     pr_warn("lsm_hook: %s: its slot is element %lu of static_calls_table while offsetof() names %lu - this kernel's MAX_LSM_COUNT or hook order differs from the tree this module was built against (%d slots per hook assumed); the scan handles it, this is informational for every hook\n",
-                            hook->head_name, idx, off, (int)KSU_LSM_SLOTS_PER_HOOK);
+                            hook->head_name, idx, off, (int)ksu_lsm_layout.slots_per_hook);
                 else
                     SUSFS_LOGI("lsm_hook: %s: slot at element %lu, offsetof() says %lu\n",
                             hook->head_name, idx, off);
@@ -829,85 +881,10 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
         }
     }
 
-    /* Fallback, only when nothing was found by identity: the slot the build-time offset names,
-     * judged by the NAME of the function in it.  That is what this module always did, and it
-     * keeps the case a name-based test can accept working (a vendor wrapper whose name merely
-     * contains the member). */
-    slots = (struct lsm_static_call *)(ksu_lsm_scalls_addr + hook->head_offset);
-
-    for (i = 0; !chosen && i < KSU_LSM_SLOTS_PER_HOOK; i++) {
-        struct lsm_static_call *s = &slots[i];
-        struct security_hook_list *hl;
-        void *key, *tramp, *scalls, *lsmid, *namep, *hookfn, *cur;
-        char namebuf[16];
-
-        if (ksu_lsm_read_ptr(&s->key, &key) ||
-            ksu_lsm_read_ptr(&s->trampoline, &tramp) ||
-            ksu_lsm_read_ptr(&s->hl, &hl)) {
-            pr_err("lsm_hook: insert: %s: slot %d of static_calls_table is not readable - refusing\n",
-                    hook->head_name, i);
-            return -EFAULT;
-        }
-        if (!hl)
-            continue;	/* empty slot: no LSM implements this hook there */
-
-        if (!key || !ksu_lsm_kptr_plausible(key) || !ksu_lsm_kptr_plausible(hl) ||
-            (tramp && !ksu_lsm_kptr_plausible(tramp))) {
-            pr_err("lsm_hook: insert: %s: slot %d has implausible key/trampoline/hl (%px/%px/%px) - struct lsm_static_call layout mismatch, refusing\n",
-                    hook->head_name, i, key, tramp, hl);
-            return -EINVAL;
-        }
-
-        if (ksu_lsm_read_ptr((const char *)hl + offsetof(struct security_hook_list, scalls), &scalls) ||
-            scalls != (void *)slots) {
-            pr_err("lsm_hook: insert: %s: slot %d entry %px reports scalls %px, expected %px - struct/table layout mismatch, refusing\n",
-                    hook->head_name, i, hl, scalls, slots);
-            return -EINVAL;
-        }
-
-        if (ksu_lsm_read_ptr((const char *)hl + offsetof(struct security_hook_list, lsmid), &lsmid) ||
-            !ksu_lsm_kptr_plausible(lsmid) ||
-            ksu_lsm_read_ptr((const char *)lsmid + offsetof(struct lsm_id, name), &namep) ||
-            !ksu_lsm_kptr_plausible(namep) ||
-            copy_from_kernel_nofault(namebuf, namep, 8)) {
-            pr_err("lsm_hook: insert: %s: slot %d entry %px has no readable lsm_id name - refusing\n",
-                    hook->head_name, i, hl);
-            return -EINVAL;
-        }
-        namebuf[8] = '\0';
-        if (strncmp(namebuf, "selinux", 8) != 0)
-            continue;	/* capabilities, safesetid, landlock, bpf-lsm, ... */
-
-        if (ksu_lsm_read_ptr((const char *)key + offsetof(struct static_call_key, func), &cur) ||
-            ksu_lsm_read_ptr((const char *)hl + hook->hook_offset, &hookfn) ||
-            !cur || !hookfn) {
-            pr_err("lsm_hook: insert: %s: slot %d (selinux) has no readable current target - refusing\n",
-                    hook->head_name, i);
-            return -EINVAL;
-        }
-        if (cur != hookfn) {
-            pr_err("lsm_hook: insert: %s: slot %d (selinux) calls %px while the entry's hook word holds %px - layout mismatch, refusing\n",
-                    hook->head_name, i, cur, hookfn);
-            return -EINVAL;
-        }
-
-        ret = ksu_lsm_fn_is_selinux_hook(cur, hook->head_name, expect);
-        if (ret) {
-            pr_err("lsm_hook: insert: %s: slot %d (selinux) holds %px, which is not %s (%d) - another owner or a shifted layout, refusing\n",
-                    hook->head_name, i, cur, want, ret);
-            return ret == -ENOSYS ? -ENOSYS : -EINVAL;
-        }
-
-        chosen = s;
-        chosen_hl = hl;
-        chosen_orig = cur;
-        break;
-    }
-
     if (!chosen) {
         pr_err("lsm_hook: insert: %s: no slot for it among the %lu scanned elements of static_calls_table, and the element offsetof() names (%lu) is not it either (%d address(es) named %s) - refusing\n",
                 hook->head_name, scanned,
-                (unsigned long)(hook->head_offset / sizeof(struct lsm_static_call)),
+                (unsigned long)(hook->head_offset / ksu_lsm_elem_size()),
                 n_addrs, want);
         return -ENOENT;
     }
@@ -967,6 +944,13 @@ static int ksu_lsm_probe_layout(struct ksu_lsm_hook *hook)
         return -EOPNOTSUPP;
     }
     hook->hook_offset = off;
+    if (susfs_btf_member_offset_any("security_hook_list", "list", &off)) {
+        pr_err("lsm_hook: %s: struct security_hook_list has no member list in this device's BTF - refusing
+",
+                hook->head_name);
+        return -EOPNOTSUPP;
+    }
+    ksu_lsm_layout.hl_list = off;
     return 0;
 }
 
@@ -1014,6 +998,13 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
          * whose scan identifies the SELinux slot of the hook by the address kallsyms
          * has for `selinux_<member>`. */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+        ret = ksu_lsm_probe_scall_layout();
+        if (ret) {
+            pr_err("lsm_hook: %s: no usable static_calls_table layout on this device
+",
+                    hook->head_name);
+            goto out_unlock;
+        }
         ret = ksu_lsm_hook_insert_scall(hook);
         goto out_unlock;
 #else
@@ -1075,23 +1066,18 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
     }
 
     if (scalls_count == 0) {
-        /* sym_size is sizeof() and not kallsyms_lookup_size_offset(): that symbol is UNEXPORTED
-         * in every GKI tree this module targets, so importing it makes the module unloadable by
-         * a plain `insmod` (unknown symbol) - it is the fifth name the "Verify sections" CI step
-         * refuses in the .ko's undefined list - and the number is the same either way. */
-        unsigned long sym_size = sizeof(struct lsm_static_calls_table);
-        unsigned long addr = find_kernel_symbol_exact("lsm_active_cnt");
-
-        if (addr)
-            SUSFS_LOGI("lsm_active_cnt = %d (only informational; the table stride is %d)\n",
-                    (int)*(u32 *)addr, (int)KSU_LSM_SLOTS_PER_HOOK);
-
-        if (sym_size % (KSU_LSM_SLOTS_PER_HOOK * sizeof(struct lsm_static_call)) != 0) {
-            pr_warn("lsm_hook: static_calls_table is %lu bytes, not a whole number of %d-slot hooks\n",
-                    sym_size, (int)KSU_LSM_SLOTS_PER_HOOK);
+        /* Both the table's extent and the element layout come from the device BTF.  The old
+         * sizeof(struct lsm_static_calls_table) described only the tree this module was built
+         * against, and r7's 6.12 device laid the table out with a different MAX_LSM_COUNT -
+         * the scan then read past the array.  No BTF, no install. */
+        if (ksu_lsm_probe_scall_layout()) {
+            ret = -EOPNOTSUPP;
+            goto out_unlock;
         }
-        scalls_count = sym_size / sizeof(struct lsm_static_call);
-        SUSFS_LOGI("scalls_count = %zu\n", scalls_count);
+        scalls_count = ksu_lsm_layout.count;
+        SUSFS_LOGI("scalls_count = %zu (device BTF, element %zu bytes)
+",
+                scalls_count, ksu_lsm_elem_size());
     }
 
     if (scalls_count == 0) {
@@ -1138,7 +1124,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
             selected_slot = slot;
             selected_origin = current_origin;
         } else {
-            size_t hook_idx = (i / KSU_LSM_SLOTS_PER_HOOK + hook->offset) * KSU_LSM_SLOTS_PER_HOOK;
+            size_t hook_idx = (i / ksu_lsm_layout.slots_per_hook + hook->offset) * ksu_lsm_layout.slots_per_hook;
             if (hook_idx >= scalls_count) {
                 pr_err("last lsm hook reached\n");
                 ret = -EINVAL;
@@ -1229,7 +1215,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
         if (ret)
             goto out_unlock;
 
-        entry = hlist_entry_safe(READ_ONCE(head->first), struct security_hook_list, list);
+        entry = ksu_lsm_hl_of(READ_ONCE(head->first));
         if (!entry) {
             pr_err("lsm_hook: %s has no entries to replace\n",
                     hook->head_name ?: "unknown");
@@ -1282,7 +1268,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
             goto out_unlock;
         }
 
-        for (e = hlist_entry_safe(first, struct security_hook_list, list);
+        for (e = ksu_lsm_hl_of(first);
              e && seen < KSU_LSM_HEAD_SCAN_ENTRIES; seen++) {
             void **slot;
             void *current_origin = NULL;
@@ -1296,7 +1282,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
                 next = ksu_lsm_entry_next(hook_head, e);
                 if (!next)
                     break;
-                e = hlist_entry_safe(next, struct security_hook_list, list);
+                e = ksu_lsm_hl_of(next);
                 continue;
             }
             for (j = 0; j < ksu_lsm_hook_count; j++) {
@@ -1320,7 +1306,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
             next = ksu_lsm_entry_next(hook_head, e);
             if (!next)
                 break;
-            e = hlist_entry_safe(next, struct security_hook_list, list);
+            e = ksu_lsm_hl_of(next);
         }
     }
 
@@ -1522,28 +1508,19 @@ void ksu_lsm_hook_init(void)
      * A disagreement is NOT fatal: the >= 6.12 insert path finds its slot by name and the
      * replace path reports the element offsetof() names next to the one the scan found, so a
      * stride that differs from this build is handled rather than refused - hence pr_warn. */
-    static u32 lsm_max_cnt = KSU_LSM_SLOTS_PER_HOOK;
-    unsigned long sym_size = sizeof(struct lsm_static_calls_table);
-    u32 lsm_active_cnt = 5;
-    unsigned long addr = find_kernel_symbol_exact("lsm_active_cnt");
-    if (!addr) {
-        pr_err("failed to get lsm_active_cnt\n");
-    } else {
-        lsm_active_cnt = *(u32 *)addr;
-    }
-    SUSFS_LOGI("lsm_active_cnt = %d\n", lsm_active_cnt);
-    if (lsm_active_cnt == 0 || lsm_active_cnt > 20) {
-        pr_err("invalid lsm_active_cnt\n");
-    } else {
-        lsm_max_cnt = lsm_active_cnt;
-        if (sym_size % (lsm_active_cnt * sizeof(struct lsm_static_call)) != 0) {
-            pr_warn("invalid struct size\n");
-        }
-        if (lsm_max_cnt != KSU_LSM_SLOTS_PER_HOOK)
-            pr_warn("lsm_hook: %u LSM(s) are active while the compiled-in table stride is %d - the stride is not derived from this count any more, the >= 6.12 slot scan identifies its slot by name, so this is informational\n",
-                    lsm_max_cnt, (int)KSU_LSM_SLOTS_PER_HOOK);
-    }
+    /* Only informational now: the table extent, element size and hook stride all come from
+     * the device BTF at first use (ksu_lsm_probe_scall_layout()), so this just reports what
+     * the kernel says it enabled. */
+    {
+        unsigned long addr = find_kernel_symbol_exact("lsm_active_cnt");
 
+        if (addr)
+            SUSFS_LOGI("lsm_active_cnt = %d
+", (int)*(u32 *)addr);
+        else
+            pr_warn("lsm_hook: lsm_active_cnt is not resolvable; layout probing still happens at install
+");
+    }
     ksu_static_call_update_fn = (void *)find_kernel_symbol_exact("__static_call_update");
     SUSFS_LOGI("lsm_hook: static-call switch via %s\n",
             ksu_static_call_update_fn ? "the kernel's __static_call_update() symbol" :

@@ -6,6 +6,7 @@
 
 int susfs_btf_layout_init(void);
 int susfs_btf_struct_size(const char *name, size_t *size);
+int susfs_btf_struct_member_count(const char *name, u32 *count);
 int susfs_btf_field_offset(const char *name, const char *member,
                           const char *type, size_t *offset);
 int susfs_btf_member_offset(const char *name, const char *member,
