@@ -508,18 +508,7 @@ static __nocfi void ksu_lsm_call_scall_update(struct static_call_key *key, void 
     ksu_static_call_update_fn(key, tramp, func);
 }
 
-static int ksu_lsm_hook_update_scall(struct lsm_static_call *scall, void *value)
-{
-    if (ksu_static_call_update_fn) {
-        ksu_lsm_call_scall_update(ksu_lsm_scall_key(scall), ksu_lsm_scall_tramp(scall), value);
-        smp_wmb();
-        return 0;
-    }
-
-    __static_call_update(ksu_lsm_scall_key(scall), ksu_lsm_scall_tramp(scall), value);
-    smp_wmb();
-    return 0;
-}
+static unsigned long ksu_lsm_scan_end;
 
 /* Every static-call layout field is taken from the device BTF; a missing one refuses the
  * install.  The compile-time struct only describes the tree the module was built against:
@@ -582,6 +571,20 @@ static int ksu_lsm_probe_scall_layout(void)
 #define ksu_lsm_scall_key(s)   (*(void **)((char *)(s) + ksu_lsm_layout.key))
 #define ksu_lsm_scall_tramp(s) (*(void **)((char *)(s) + ksu_lsm_layout.trampoline))
 #define ksu_lsm_hl_of(p) ((p) ? (struct security_hook_list *)((char *)(p) - ksu_lsm_layout.hl_list) : NULL)
+
+static int ksu_lsm_hook_update_scall(struct lsm_static_call *scall, void *value)
+{
+    if (ksu_static_call_update_fn) {
+        ksu_lsm_call_scall_update(ksu_lsm_scall_key(scall), ksu_lsm_scall_tramp(scall), value);
+        smp_wmb();
+        return 0;
+    }
+
+    __static_call_update(ksu_lsm_scall_key(scall), ksu_lsm_scall_tramp(scall), value);
+    smp_wmb();
+    return 0;
+}
+
 
 static unsigned long ksu_lsm_scalls_addr;
 
