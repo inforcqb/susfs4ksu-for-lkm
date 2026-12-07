@@ -928,6 +928,78 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
  * if the device's BTF does not describe the members, the install is refused, because a
  * guessed offset is exactly what made r7's 6.12 build walk past static_calls_table.
  */
+/* No BTF (an Android 12/5.10 device with no vmlinux BTF): the head is found by the
+ * function its list carries and the hook word by trying the pointer-sized slots of that
+ * list's first entry and checking which one names a function of this hook.  Both are
+ * runtime facts of this device, which is the whole point - a compile-time offsetof() was
+ * what walked r7's 6.12 build past static_calls_table. */
+/* Walk every hlist_head in security_hook_heads and answer the first one whose list
+ * carries @target at @hook_off (the same shape HooKern's hk_lsm_scan_head uses; every
+ * read goes through copy_from_kernel_nofault, so a wrong guess costs a return value). */
+static unsigned long ksu_lsm_scan_head(unsigned long heads, void *target, size_t hook_off)
+{
+    size_t i;
+
+    for (i = 0; i < 256; i++) {
+        unsigned long head = heads + i * sizeof(struct hlist_head);
+        unsigned long node;
+
+        if (copy_from_kernel_nofault(&node, (void *)head, sizeof(node)))
+            return 0;
+        while (node) {
+            struct hlist_node next;
+            void *fn;
+
+            if (copy_from_kernel_nofault(&next, (void *)node, sizeof(next)) ||
+                copy_from_kernel_nofault(&fn, (char *)node + hook_off, sizeof(fn)))
+                break;
+            if (fn == target)
+                return head;
+            node = (unsigned long)next.next;
+        }
+    }
+    return 0;
+}
+
+static int ksu_lsm_scan_layout(struct ksu_lsm_hook *hook)
+{
+    unsigned long heads = find_kernel_symbol_exact("security_hook_heads");
+    unsigned long node;
+    void *target, *fn;
+    size_t off;
+
+    if (!heads)
+        return -ENOENT;
+    target = hook->original;
+    if (!target && hook->target_name)
+        target = (void *)find_kernel_symbol_exact(hook->target_name);
+    if (!target)
+        return -ENOENT;
+    if (copy_from_kernel_nofault(&node, (void *)heads, sizeof(node)) || !node)
+        return -ENODATA;
+    for (off = 0; off < 64; off += sizeof(void *)) {
+        unsigned long head;
+        size_t i;
+
+        if (copy_from_kernel_nofault(&fn, (char *)node + off, sizeof(fn)))
+            continue;
+        if (ksu_lsm_fn_is_selinux_hook(fn, hook->head_name, target))
+            continue;
+        for (i = 0; i < 256; i++) {
+            head = heads + i * sizeof(struct hlist_head);
+            if (ksu_lsm_scan_head(head, target, off)) {
+                hook->head_offset = head - heads;
+                hook->hook_offset = off;
+                ksu_lsm_layout.hl_list = 0;	/* the entry's first word on every kernel */
+                pr_warn("lsm_hook: %s: no BTF - head at %#lx, hook word at %zu found by scan\n",
+                        hook->head_name, (unsigned long)hook->head_offset, off);
+                return 0;
+            }
+        }
+    }
+    return -EOPNOTSUPP;
+}
+
 static int ksu_lsm_probe_layout(struct ksu_lsm_hook *hook)
 {
     size_t off;
@@ -937,21 +1009,21 @@ static int ksu_lsm_probe_layout(struct ksu_lsm_hook *hook)
     if (susfs_btf_layout_init() ||
         susfs_btf_member_offset_any(KSU_LSM_HOOK_HEADS_TYPE_NAME,
                                     hook->head_name, &off)) {
-        pr_err("lsm_hook: %s: %s has no member %s in this device's BTF - refusing to guess its layout\n",
+        pr_warn("lsm_hook: %s: %s has no member %s in this device's BTF - scanning\n",
                 hook->head_name, KSU_LSM_HOOK_HEADS_TYPE_NAME, hook->head_name);
-        return -EOPNOTSUPP;
+        return ksu_lsm_scan_layout(hook);
     }
     hook->head_offset = off;
     if (susfs_btf_member_offset_any("security_hook_list", "hook", &off)) {
-        pr_err("lsm_hook: %s: struct security_hook_list has no member hook in this device's BTF - refusing\n",
+        pr_warn("lsm_hook: %s: struct security_hook_list has no member hook in this device's BTF - scanning\n",
                 hook->head_name);
-        return -EOPNOTSUPP;
+        return ksu_lsm_scan_layout(hook);
     }
     hook->hook_offset = off;
     if (susfs_btf_member_offset_any("security_hook_list", "list", &off)) {
-        pr_err("lsm_hook: %s: struct security_hook_list has no member list in this device's BTF - refusing\n",
+        pr_warn("lsm_hook: %s: struct security_hook_list has no member list in this device's BTF - scanning\n",
                 hook->head_name);
-        return -EOPNOTSUPP;
+        return ksu_lsm_scan_layout(hook);
     }
     ksu_lsm_layout.hl_list = off;
     return 0;
