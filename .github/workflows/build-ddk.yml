@@ -217,33 +217,17 @@ jobs:
           "$PY" tools/header_smoke.py "$RUNNER_TEMP/header-smoke"
           make -C "$KDIR" M="$RUNNER_TEMP/header-smoke" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 modules -j"$(nproc)"
 
-      - name: Build the module without LTO
-        run: |
-          set -e
-          # The DDK image ships its kernel tree configured with CONFIG_LTO_CLANG_THIN.  An
-          # external module does not need the kernel rebuilt: it compiles against the tree's
-          # config and generated headers only, so flipping LTO off there is enough to keep
-          # every function's frame visible in a crash dump.  With LTO on, r7's 6.12 build
-          # inlined ksu_lsm_scan_slot() into ksu_lsm_hook() and the oops landed in the caller
-          # instead of the scanning loop, which cost a round of analysis.
-          if [ -z "${KDIR:-}" ] || [ ! -x "$KDIR/scripts/config" ]; then
-            echo "no \$KDIR/scripts/config - cannot disable LTO (KDIR=${KDIR:-unset})"
-            exit 1
-          fi
-          ( cd "$KDIR" && ./scripts/config --disable CONFIG_LTO_CLANG_FULL \
-                                  --disable CONFIG_LTO_CLANG_THIN && make olddefconfig )
-          # 5.10/5.15/6.1/6.6: CONFIG_LTO_CLANG is a bool and reads "not set"; 6.12+ has the
-          # LTO choice, where turning both modes off selects CONFIG_LTO_NONE=y.
-          grep -qE "CONFIG_LTO_NONE=y|CONFIG_LTO_CLANG is not set" "$KDIR/.config" \
-            || { echo "LTO did not turn off in $KDIR/.config"; grep -n "LTO" "$KDIR/.config"; exit 1; }
-
       - name: Build susfs_guard_lkm.ko (DDK way)
         run: |
           set -e
           # One line on purpose: trailing backslashes followed by a blank line ended the shell continuation, so this used to
           # run `make -C $KDIR M=.../kernel` with no ARCH/CC/LLVM and no `modules` target, silently depending on the image's
           # exported ARCH/LLVM.  -k (keep going) so one broken object does not hide every later one; it still exits nonzero.
-          make -k -C "$KDIR" M="$PWD/kernel" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 modules -j"$(nproc)"
+          # KCFLAGS lands at the end of the compiler command line, so -fno-lto overrides the
+          # -flto=thin Kbuild adds from CONFIG_LTO_CLANG.  The module objects are then not
+          # LTO'd and a crash keeps the frame of the function that actually faulted (with
+          # LTO, r7's 6.12 build inlined ksu_lsm_scan_slot() into ksu_lsm_hook()).
+          make -k -C "$KDIR" M="$PWD/kernel" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1             KCFLAGS="-fno-lto" modules -j"$(nproc)"
           ls -la kernel/susfs_guard_lkm.ko
           file kernel/susfs_guard_lkm.ko
 
