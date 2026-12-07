@@ -217,6 +217,24 @@ jobs:
           "$PY" tools/header_smoke.py "$RUNNER_TEMP/header-smoke"
           make -C "$KDIR" M="$RUNNER_TEMP/header-smoke" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 modules -j"$(nproc)"
 
+      - name: Build the module without LTO
+        run: |
+          set -e
+          # The DDK image ships its kernel tree configured with CONFIG_LTO_CLANG_THIN.  An
+          # external module does not need the kernel rebuilt: it compiles against the tree's
+          # config and generated headers only, so flipping LTO off there is enough to keep
+          # every function's frame visible in a crash dump.  With LTO on, r7's 6.12 build
+          # inlined ksu_lsm_scan_slot() into ksu_lsm_hook() and the oops landed in the caller
+          # instead of the scanning loop, which cost a round of analysis.
+          if [ -z "${KDIR:-}" ] || [ ! -x "$KDIR/scripts/config" ]; then
+            echo "no \$KDIR/scripts/config - cannot disable LTO (KDIR=${KDIR:-unset})"
+            exit 1
+          fi
+          ( cd "$KDIR" && ./scripts/config --disable CONFIG_LTO_CLANG_FULL \
+                                  --disable CONFIG_LTO_CLANG_THIN && make olddefconfig )
+          grep -q "CONFIG_LTO_CLANG is not set\|# CONFIG_LTO_CLANG is not set" "$KDIR/.config" \
+            || { echo "CONFIG_LTO_CLANG did not turn off in $KDIR/.config"; exit 1; }
+
       - name: Build susfs_guard_lkm.ko (DDK way)
         run: |
           set -e
