@@ -224,10 +224,17 @@ jobs:
           # run `make -C $KDIR M=.../kernel` with no ARCH/CC/LLVM and no `modules` target, silently depending on the image's
           # exported ARCH/LLVM.  -k (keep going) so one broken object does not hide every later one; it still exits nonzero.
           # KCFLAGS lands at the end of the compiler command line, so -fno-lto overrides the
-          # -flto=thin Kbuild adds from CONFIG_LTO_CLANG.  The module objects are then not
-          # LTO'd and a crash keeps the frame of the function that actually faulted (with
-          # LTO, r7's 6.12 build inlined ksu_lsm_scan_slot() into ksu_lsm_hook()).
-          make -k -C "$KDIR" M="$PWD/kernel" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1             KCFLAGS="-fno-lto" modules -j"$(nproc)"
+          # -flto=thin Kbuild adds from CONFIG_LTO_CLANG: the module objects are not LTO'd and a
+          # crash keeps the frame of the function that actually faulted (with LTO, r7's 6.12
+          # build inlined ksu_lsm_scan_slot() into ksu_lsm_hook()).
+          # 5.10/5.15 cannot: their CFI is LLVM CFI (-fsanitize=cfi), which clang refuses
+          # without -flto ("only allowed with -flto").  6.1+ use kCFI, which is independent.
+          LTO_FLAG=""
+          case "${{ matrix.variant }}" in
+            android12-5.10|android13-5.10|android13-5.15|android14-5.15) ;;
+            *) LTO_FLAG='KCFLAGS=-fno-lto' ;;
+          esac
+          make -k -C "$KDIR" M="$PWD/kernel" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1             $LTO_FLAG modules -j"$(nproc)"
           ls -la kernel/susfs_guard_lkm.ko
           file kernel/susfs_guard_lkm.ko
 
