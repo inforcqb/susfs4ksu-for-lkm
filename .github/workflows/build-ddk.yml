@@ -232,8 +232,10 @@ jobs:
           fi
           ( cd "$KDIR" && ./scripts/config --disable CONFIG_LTO_CLANG_FULL \
                                   --disable CONFIG_LTO_CLANG_THIN && make olddefconfig )
-          grep -q "CONFIG_LTO_CLANG is not set\|# CONFIG_LTO_CLANG is not set" "$KDIR/.config" \
-            || { echo "CONFIG_LTO_CLANG did not turn off in $KDIR/.config"; exit 1; }
+          # 5.10/5.15/6.1/6.6: CONFIG_LTO_CLANG is a bool and reads "not set"; 6.12+ has the
+          # LTO choice, where turning both modes off selects CONFIG_LTO_NONE=y.
+          grep -qE "CONFIG_LTO_NONE=y|CONFIG_LTO_CLANG is not set" "$KDIR/.config" \
+            || { echo "LTO did not turn off in $KDIR/.config"; grep -n "LTO" "$KDIR/.config"; exit 1; }
 
       - name: Build susfs_guard_lkm.ko (DDK way)
         run: |
