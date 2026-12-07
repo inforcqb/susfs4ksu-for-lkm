@@ -964,8 +964,7 @@ static unsigned long ksu_lsm_scan_head(unsigned long heads, void *target, size_t
 static int ksu_lsm_scan_layout(struct ksu_lsm_hook *hook)
 {
     unsigned long heads = find_kernel_symbol_exact("security_hook_heads");
-    unsigned long node;
-    void *target, *fn;
+    void *target;
     size_t off;
 
     if (!heads)
@@ -975,16 +974,10 @@ static int ksu_lsm_scan_layout(struct ksu_lsm_hook *hook)
         target = (void *)find_kernel_symbol_exact(hook->target_name);
     if (!target)
         return -ENOENT;
-    if (copy_from_kernel_nofault(&node, (void *)heads, sizeof(node)) || !node)
-        return -ENODATA;
     for (off = 0; off < 64; off += sizeof(void *)) {
         unsigned long head;
         size_t i;
 
-        if (copy_from_kernel_nofault(&fn, (char *)node + off, sizeof(fn)))
-            continue;
-        if (ksu_lsm_fn_is_selinux_hook(fn, hook->head_name, target))
-            continue;
         for (i = 0; i < 256; i++) {
             head = heads + i * sizeof(struct hlist_head);
             if (ksu_lsm_scan_head(head, target, off)) {
