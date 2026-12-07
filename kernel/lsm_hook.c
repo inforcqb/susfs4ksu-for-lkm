@@ -1514,11 +1514,9 @@ void ksu_lsm_hook_init(void)
         unsigned long addr = find_kernel_symbol_exact("lsm_active_cnt");
 
         if (addr)
-            SUSFS_LOGI("lsm_active_cnt = %d
-", (int)*(u32 *)addr);
+            SUSFS_LOGI("lsm_active_cnt = %d\n", (int)*(u32 *)addr);
         else
-            pr_warn("lsm_hook: lsm_active_cnt is not resolvable; layout probing still happens at install
-");
+            pr_warn("lsm_hook: lsm_active_cnt is not resolvable; layout probing still happens at install\n");
     }
     ksu_static_call_update_fn = (void *)find_kernel_symbol_exact("__static_call_update");
     SUSFS_LOGI("lsm_hook: static-call switch via %s\n",
