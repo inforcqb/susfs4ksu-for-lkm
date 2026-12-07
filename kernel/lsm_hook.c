@@ -809,7 +809,6 @@ static void ksu_lsm_scan_slot(struct ksu_lsm_hook *hook, const unsigned long *ad
 /* Lock held; success sets ->scall/->entry/->original and the static call to the replacement. */
 static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
 {
-    struct lsm_static_call *slots;
     struct lsm_static_call *chosen = NULL;
     struct security_hook_list *chosen_hl = NULL;
     void *chosen_orig = NULL;
@@ -948,8 +947,7 @@ static int ksu_lsm_probe_layout(struct ksu_lsm_hook *hook)
     }
     hook->hook_offset = off;
     if (susfs_btf_member_offset_any("security_hook_list", "list", &off)) {
-        pr_err("lsm_hook: %s: struct security_hook_list has no member list in this device's BTF - refusing
-",
+        pr_err("lsm_hook: %s: struct security_hook_list has no member list in this device's BTF - refusing\n",
                 hook->head_name);
         return -EOPNOTSUPP;
     }
@@ -1003,8 +1001,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
         ret = ksu_lsm_probe_scall_layout();
         if (ret) {
-            pr_err("lsm_hook: %s: no usable static_calls_table layout on this device
-",
+            pr_err("lsm_hook: %s: no usable static_calls_table layout on this device\n",
                     hook->head_name);
             goto out_unlock;
         }
@@ -1078,8 +1075,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
             goto out_unlock;
         }
         scalls_count = ksu_lsm_layout.count;
-        SUSFS_LOGI("scalls_count = %zu (device BTF, element %zu bytes)
-",
+        SUSFS_LOGI("scalls_count = %zu (device BTF, element %zu bytes)\n",
                 scalls_count, ksu_lsm_elem_size());
     }
 
