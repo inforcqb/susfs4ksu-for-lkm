@@ -150,8 +150,6 @@ static struct ksu_lsm_hook sh_post_setxattr =
  * displaced function as original. */
 static struct ksu_lsm_hook sh_setprocattr = {
 	.head_name = "setprocattr",
-	.head_offset = offsetof(KSU_LSM_HOOK_HEADS_TYPE, setprocattr),
-	.hook_offset = offsetof(struct security_hook_list, hook.setprocattr),
 	.replacement = (void *)susfs_selinux_hide_setprocattr,
 };
 

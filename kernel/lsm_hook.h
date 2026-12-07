@@ -8,8 +8,10 @@
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
 #define KSU_LSM_HOOK_HEADS_TYPE struct lsm_static_calls_table
+#define KSU_LSM_HOOK_HEADS_TYPE_NAME "lsm_static_calls_table"
 #else
 #define KSU_LSM_HOOK_HEADS_TYPE struct security_hook_heads
+#define KSU_LSM_HOOK_HEADS_TYPE_NAME "security_hook_heads"
 #endif
 
 #ifndef LSM_HOOK_FN_TYPE
@@ -48,26 +50,23 @@ struct ksu_lsm_hook {
     int offset;
 };
 
+/* The layout fields start at 0 and are filled by ksu_lsm_probe_layout() from the device's
+ * own BTF before anything is installed: a compile-time offsetof() is only a guess about the
+ * kernel the module was built against, and the 6.12 oops came exactly from trusting one. */
 #define KSU_LSM_HOOK_INIT(member, target_symbol, replacement_fn, off)                                                  \
     {                                                                                                                  \
-        .head_name = #member, .target_name = target_symbol, .head_offset = offsetof(KSU_LSM_HOOK_HEADS_TYPE, member),  \
-        .hook_offset = offsetof(struct security_hook_list, hook.member), .replacement = (void *)(replacement_fn),      \
-        .offset = off,                                                                                                 \
+        .head_name = #member, .target_name = target_symbol, .head_offset = 0,                                          \
+        .hook_offset = 0, .replacement = (void *)(replacement_fn), .offset = off,                                      \
     }
 
 /* Insert-shaped initialiser: no symbol is resolved by name (nothing to find), so there
- * is no target_name and `original` starts as NULL.  head_offset comes from
- * KSU_LSM_HOOK_HEADS_TYPE, i.e. from the member of whichever dispatch table the kernel
- * uses on that version - struct security_hook_heads (< 6.12, where it names the hook's
- * hlist_head and is cross-checked against the kernel's own registration by
- * ksu_lsm_hook_head_at() in lsm_hook.c) and struct lsm_static_calls_table (>= 6.12,
- * where each member is `struct lsm_static_call <member>[MAX_LSM_COUNT]`, so the offset
- * names the first slot of that hook's array and is only the fallback of the identity
- * scan) - which is why one macro serves both dispatch types. */
+ * is no target_name and `original` starts as NULL.  head_offset is probed from the
+ * device's BTF (struct security_hook_heads below 6.12, struct lsm_static_calls_table from
+ * 6.12, where each member is `struct lsm_static_call <member>[MAX_LSM_COUNT]` and the
+ * offset names the first slot of that hook's array). */
 #define KSU_LSM_HOOK_INSERT(member, replacement_fn)                                          \
     {                                                                                        \
-        .head_name = #member, .head_offset = offsetof(KSU_LSM_HOOK_HEADS_TYPE, member),       \
-        .hook_offset = offsetof(struct security_hook_list, hook.member),                      \
+        .head_name = #member, .head_offset = 0, .hook_offset = 0,                             \
         .replacement = (void *)(replacement_fn), .insert = true,                              \
     }
 

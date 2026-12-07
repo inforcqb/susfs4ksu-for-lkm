@@ -940,6 +940,36 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
 }
 #endif
 
+/*
+ * Fill in the layout fields from the device's own BTF.  The module is built against one
+ * tree's headers, but the kernel it loads into may lay the same structures out differently
+ * (MAX_LSM_COUNT follows the kernel's SECURITY_* set).  There is no compile-time fallback:
+ * if the device's BTF does not describe the members, the install is refused, because a
+ * guessed offset is exactly what made r7's 6.12 build walk past static_calls_table.
+ */
+static int ksu_lsm_probe_layout(struct ksu_lsm_hook *hook)
+{
+    size_t off;
+
+    if (!hook || !hook->head_name)
+        return -EINVAL;
+    if (susfs_btf_layout_init() ||
+        susfs_btf_member_offset_any(KSU_LSM_HOOK_HEADS_TYPE_NAME,
+                                    hook->head_name, &off)) {
+        pr_err("lsm_hook: %s: %s has no member %s in this device's BTF - refusing to guess its layout\n",
+                hook->head_name, KSU_LSM_HOOK_HEADS_TYPE_NAME, hook->head_name);
+        return -EOPNOTSUPP;
+    }
+    hook->head_offset = off;
+    if (susfs_btf_member_offset_any("security_hook_list", "hook", &off)) {
+        pr_err("lsm_hook: %s: struct security_hook_list has no member hook in this device's BTF - refusing\n",
+                hook->head_name);
+        return -EOPNOTSUPP;
+    }
+    hook->hook_offset = off;
+    return 0;
+}
+
 int ksu_lsm_hook(struct ksu_lsm_hook *hook)
 {
     int ret = 0;
@@ -965,6 +995,10 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
 
     if (!hook || !hook->replacement)
         return -EINVAL;
+
+    ret = ksu_lsm_probe_layout(hook);
+    if (ret)
+        return ret;
 
     mutex_lock(&ksu_lsm_hook_lock);
 
