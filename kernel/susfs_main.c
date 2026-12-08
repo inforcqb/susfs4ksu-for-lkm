@@ -24,7 +24,6 @@
 #include "sus_mount.h"
 #include "sus_path.h"
 #include "susfs_avc_spoof.h"
-#include "susfs_selinux_hide.h"
 #include "susfs_control.h"
 #include "susfs_core.h"
 #include "susfs_create_gate.h"
@@ -100,7 +99,7 @@ enum susfs_layer_id {
     SUSFS_L_KSU_UMOUNT_GATE,
     SUSFS_L_KSU_ALLOW_GATE,
     SUSFS_L_LSM_HOOK,
-    SUSFS_L_SELINUX_HIDE,
+    SUSFS_L_RESERVED_6,
     SUSFS_L_SUS_PATH,
     SUSFS_L_CREATE_GATE,
     SUSFS_L_OPATH,
@@ -146,11 +145,8 @@ static struct susfs_layer {
      * "loaded but inert" shape fp_hook is fatal for.  ksu_lsm_hook_init() itself only
      * reports; the refusal lives here, where a failure can fail the load. */
     { "lsm_hook",	layer_lsm_hook_init,		ksu_lsm_hook_exit,	false, -1 },
-    /* After lsm_hook, which owns the security_hook_heads replacement helpers.
-     * NOT fatal: without it app writes of su contexts keep answering the
-     * pre-layer way (EINVAL/denied), which is a visible failure, not a broken
-     * module. */
-    { "selinux_hide",	susfs_selinux_hide_init,	susfs_selinux_hide_exit, false, -1 },
+    /* Keep fail_layer numbers stable after retiring the SELinux write hooks. */
+    [SUSFS_L_RESERVED_6] = { .name = "reserved", .feature = -1 },
     { "sus_path",	sus_path_init,			sus_path_exit,		false, SUSFS_FEAT_SUS_PATH },
     /* After sus_path, whose rule table and per-caller gate it asks.  NOT fatal: when it
      * cannot arm, the create family keeps answering the kernel's own way (EEXIST for a
@@ -187,7 +183,7 @@ static struct susfs_layer {
  *
  * Index map (keep this list and the fail_layer= references in tools/verify-gki.sh and the layer
  * comments in sync whenever a layer is inserted):
- *   1 fp_hook   2 hooks  3 ksu_umount_gate  4 ksu_allow_gate  5 lsm_hook  6 selinux_hide
+ *   1 fp_hook   2 hooks  3 ksu_umount_gate  4 ksu_allow_gate  5 lsm_hook  6 reserved
  *   7 sus_path  8 create_gate  9 opath  10 dirent  11 uname  12 kstat  13 sus_map
  *   14 sus_mount  15 cmdline  16 open_redirect  17 enable_log  18 avc_spoof
  *   19 priority  20 supercall  21 hide_syms
@@ -223,7 +219,7 @@ static const struct {
     { SUSFS_L_KSU_UMOUNT_GATE, false },
     { SUSFS_L_KSU_ALLOW_GATE, false },
     { SUSFS_L_LSM_HOOK, true },
-    { SUSFS_L_SELINUX_HIDE, false },
+    { SUSFS_L_RESERVED_6, false },
     { SUSFS_L_SUS_PATH, true },
     { SUSFS_L_CREATE_GATE, false },
     { SUSFS_L_OPATH, false },
