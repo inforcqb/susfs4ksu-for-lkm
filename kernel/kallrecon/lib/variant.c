@@ -210,11 +210,13 @@ static int ks_match_fast(const unsigned char *enc, const char *name,
 		if (to >= KS_TT_SIZE)
 			return KS_MATCH_UNKNOWN;
 		tp = tt_buf + to;
-		while (*tp) {
+		for (;;) {
 			unsigned char ch;
 
 			if (tp - tt_buf >= KS_TT_SIZE)
 				return KS_MATCH_UNKNOWN;
+			if (!*tp)
+				break;
 			ch = *tp++;
 			if (!skipped) {
 				skipped = 1;
