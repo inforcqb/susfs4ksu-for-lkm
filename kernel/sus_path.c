@@ -116,6 +116,10 @@ struct linux_dirent64 {
 struct sus_path_entry {
     struct list_head list;
     struct list_head retiring_list;
+    /* Hash chain, one field per published index: the live index names one field
+     * (sus_path_index.which) and the builder fills the other while the old index
+     * is still being read.  Guarded by sus_path_lock. */
+    struct sus_path_entry *hn[2];
     struct super_block *sb;
     /* ihold'ed once resolved, NULL while PENDING (registered for a path that does
      * not exist yet, upstream's _LOOP variant); a pending rule pins nothing. */
@@ -207,8 +211,167 @@ static DEFINE_MUTEX(sus_path_pending_lock);
 static void sus_path_pending_work(struct work_struct *w);
 static DECLARE_DELAYED_WORK(sus_path_pending_wq, sus_path_pending_work);
 
+/* ---- resolved-rule hash ----------------------------------------------------------------
+ * The table used to be a single list: every lookup walked all of it, so at the 8192 cap a
+ * stat paid 8192 dependent loads per face and the global spinlock serialised the whole
+ * device (measured: ~0.8 ms per scan; the load average of the phone went to 50-100 while
+ * the cap was being hammered).  Resolved rules are now also chained in a hash keyed by
+ * i_ino; the list stays as the authoritative order (listing, path-based del, pending
+ * rules) and every matcher reads the bucket instead of the list.
+ *
+ * Growth is one-way: 1024 -> 4096 -> 8192 -> 16384 buckets at load factor 0.5.  The ceiling
+ * is 128 KB and is only reached by a table that actually held 4096+ rules, so a shrink
+ * policy would add a rebuild path for a few tens of KB - not worth it (decided with the
+ * user).  The rebuild runs in a work item: the writer lock freezes add/del/resolve while
+ * the new chain fields are filled, the pending resolver is paused (its 2 s retry is re-armed
+ * afterwards), and the index pointer is swapped under sus_path_lock, so readers only ever
+ * wait for the pointer store, never for the rebuild.  Two chain fields per entry are what
+ * lets the old index stay valid while the new one is built: the live index names one field,
+ * the builder fills the other. */
+#define SUS_PATH_HASH_MIN 1024
+#define SUS_PATH_HASH_MAX 16384
+
+struct sus_path_index {
+    u32 nbuckets;
+    u8  which;
+    struct sus_path_entry *buckets[];
+};
+
+static struct sus_path_index *sus_path_idx;      /* swapped under sus_path_lock */
+
+/* No <linux/hash.h> dependency: a local 64-bit mixer is enough for a chain average < 1. */
+static u32 sus_path_hash(u64 ino, u32 nbuckets)
+{
+    u64 h = ino * 0x9E3779B97F4A7C15ULL;
+
+    h ^= h >> 32;
+    h *= 0x9E3779B97F4A7C15ULL;
+    return (u32)(h >> 32) & (nbuckets - 1);
+}
+
+static struct sus_path_index *sus_path_hash_alloc(u32 nbuckets)
+{
+    struct sus_path_index *idx;
+
+    idx = kvzalloc(sizeof(*idx) + (size_t)nbuckets * sizeof(idx->buckets[0]), GFP_KERNEL);
+    if (!idx)
+        return NULL;
+    idx->nbuckets = nbuckets;
+    return idx;
+}
+
+/* Insert/remove/find all run under sus_path_lock.  Only resolved entries (inode != NULL)
+ * are hashed; pending rules have no inode and are still matched by path from the list. */
+static void sus_path_hash_insert(struct sus_path_entry *e)
+{
+    struct sus_path_index *idx = sus_path_idx;
+    u32 h;
+
+    if (!idx || !e->inode)
+        return;
+    h = sus_path_hash(e->ino, idx->nbuckets);
+    e->hn[idx->which] = idx->buckets[h];
+    idx->buckets[h] = e;
+}
+
+static void sus_path_hash_remove(struct sus_path_entry *e)
+{
+    struct sus_path_index *idx = sus_path_idx;
+    struct sus_path_entry **pp;
+    u32 h;
+
+    if (!idx || !e->inode)
+        return;
+    h = sus_path_hash(e->ino, idx->nbuckets);
+    pp = &idx->buckets[h];
+    while (*pp && *pp != e)
+        pp = &(*pp)->hn[idx->which];
+    if (*pp)
+        *pp = e->hn[idx->which];
+    e->hn[idx->which] = NULL;
+}
+
+static struct sus_path_entry *sus_path_hash_find_inode(u64 ino, struct inode *inode)
+{
+    struct sus_path_index *idx = sus_path_idx;
+    struct sus_path_entry *e;
+    u32 h;
+
+    if (!idx)
+        return NULL;
+    h = sus_path_hash(ino, idx->nbuckets);
+    for (e = idx->buckets[h]; e; e = e->hn[idx->which]) {
+        if (e->inode == inode)
+            return e;
+    }
+    return NULL;
+}
+
+static void sus_path_hash_maybe_grow(void);
+static void sus_path_hash_grow_work(struct work_struct *w);
+static DECLARE_WORK(sus_path_hash_work, sus_path_hash_grow_work);
+
+static void sus_path_hash_grow_work(struct work_struct *w)
+{
+    struct sus_path_index *old, *new;
+    struct sus_path_entry *e;
+    u32 nb, new_nb;
+
+    /* Pause the pending resolver first: it must not publish a rule between the build
+     * snapshot and the swap.  An in-flight pass sleeps in kern_path() outside the writer
+     * lock, and the supercall path publishes under the writer lock taken below. */
+    cancel_delayed_work_sync(&sus_path_pending_wq);
+
+    mutex_lock(&sus_path_lifecycle_lock);
+    old = sus_path_idx;
+    if (!old || READ_ONCE(sus_path_stopping))
+        goto out;
+    nb = old->nbuckets;
+    if (nb >= SUS_PATH_HASH_MAX || (u64)sus_path_count * 2 <= nb)
+        goto out;                        /* already at the ceiling, or nothing to hold */
+    new_nb = nb < 4096 ? 4096 : nb * 2;
+    new = sus_path_hash_alloc(new_nb);
+    if (!new)
+        goto out;
+    new->which = 1 - old->which;
+    /* Writers are frozen by the writer lock; readers use the old chain field, so the new
+     * one can be filled without the spinlock.  Pending rules are skipped: they have no
+     * inode and are matched by path from the list. */
+    list_for_each_entry(e, &sus_path_list, list) {
+        u32 h;
+
+        if (!e->inode)
+            continue;
+        h = sus_path_hash(e->ino, new_nb);
+        e->hn[new->which] = new->buckets[h];
+        new->buckets[h] = e;
+    }
+    spin_lock(&sus_path_lock);
+    sus_path_idx = new;
+    spin_unlock(&sus_path_lock);
+    kvfree(old);
+    SUSFS_LOGI("sus_path: hash %u -> %u buckets (%u rules)\n", nb, new_nb, sus_path_count);
+out:
+    mutex_unlock(&sus_path_lifecycle_lock);
+    if (atomic_read(&sus_path_n_pending) && !READ_ONCE(sus_path_stopping))
+        schedule_delayed_work(&sus_path_pending_wq, SUS_PATH_PENDING_RETRY_S * HZ);
+}
+
+/* Called at the tail of publish, with the writer lock still held. */
+static void sus_path_hash_maybe_grow(void)
+{
+    u32 nb = sus_path_idx ? sus_path_idx->nbuckets : 0;
+
+    if (!nb || nb >= SUS_PATH_HASH_MAX)
+        return;
+    if ((u64)sus_path_count * 2 <= nb)
+        return;
+    schedule_work(&sus_path_hash_work);
+}
+
 static void sus_path_retire_entry(struct sus_path_entry *e, struct list_head *doomed)
 {
+    sus_path_hash_remove(e);
     list_move_tail(&e->list, doomed);
     sus_path_count--;
     if (!e->self_protect && sus_path_user_count)
@@ -677,6 +840,7 @@ static int sus_path_resolve_pending(void)
             strscpy(slot->name, name, sizeof(slot->name));
             slot->inode = inode;
             inode = NULL;               /* the table holds the reference now */
+            sus_path_hash_insert(slot); /* the rule is resolved: the inode faces can see it */
             atomic_dec(&sus_path_n_pending);
             resolved++;
             published = true;
@@ -1184,6 +1348,7 @@ static void sus_path_view_fill(struct sus_path_view *v, enum sus_path_face face,
 int sus_path_rule_facts_inode(struct inode *inode,
                               struct sus_path_rule_facts *facts)
 {
+    struct sus_path_index *idx;
     struct sus_path_entry *e;
     u64 dev;
 
@@ -1195,31 +1360,36 @@ int sus_path_rule_facts_inode(struct inode *inode,
     dev = (u64)inode->i_sb->s_dev;
 
     spin_lock(&sus_path_lock);
-    list_for_each_entry(e, &sus_path_list, list) {
-        bool hit = false, identity = false;
+    idx = sus_path_idx;
+    if (idx) {
+        u32 h = sus_path_hash((u64)inode->i_ino, idx->nbuckets);
 
-        if (e->inode == inode) {
-            hit = true;
-        } else if (e->ino && e->ino == (u64)inode->i_ino) {
-            if (e->dev == dev) {
+        for (e = idx->buckets[h]; e; e = e->hn[idx->which]) {
+            bool hit = false, identity = false;
+
+            if (e->inode == inode) {
                 hit = true;
-                identity = true;
-            } else if (e->self_protect && e->inode &&
-                       e->inode->i_sb->s_type == inode->i_sb->s_type) {
-                hit = true;
-                identity = true;
+            } else if (e->ino && e->ino == (u64)inode->i_ino) {
+                if (e->dev == dev) {
+                    hit = true;
+                    identity = true;
+                } else if (e->self_protect && e->inode &&
+                           e->inode->i_sb->s_type == inode->i_sb->s_type) {
+                    hit = true;
+                    identity = true;
+                }
             }
+            if (!hit)
+                continue;
+            facts->matched = true;
+            facts->by_identity |= identity;
+            if (e->self_protect)
+                facts->self_protect = true;
+            else
+                facts->user_rule = true;
+            if (!e->inode)
+                facts->pending = true;
         }
-        if (!hit)
-            continue;
-        facts->matched = true;
-        facts->by_identity |= identity;
-        if (e->self_protect)
-            facts->self_protect = true;
-        else
-            facts->user_rule = true;
-        if (!e->inode)
-            facts->pending = true;
     }
     spin_unlock(&sus_path_lock);
     return 0;
@@ -1228,6 +1398,7 @@ int sus_path_rule_facts_inode(struct inode *inode,
 int sus_path_rule_facts_dirent(u64 ino, const char *name,
                                struct sus_path_rule_facts *facts)
 {
+    struct sus_path_index *idx;
     struct sus_path_entry *e;
 
     if (!facts)
@@ -1237,16 +1408,21 @@ int sus_path_rule_facts_dirent(u64 ino, const char *name,
         return 0;
 
     spin_lock(&sus_path_lock);
-    list_for_each_entry(e, &sus_path_list, list) {
-        if (!e->ino || e->ino != ino || strcmp(e->name, name))
-            continue;
-        facts->matched = true;
-        if (e->self_protect)
-            facts->self_protect = true;
-        else
-            facts->user_rule = true;
-        if (!e->inode)
-            facts->pending = true;
+    idx = sus_path_idx;
+    if (idx) {
+        u32 h = sus_path_hash(ino, idx->nbuckets);
+
+        for (e = idx->buckets[h]; e; e = e->hn[idx->which]) {
+            if (!e->ino || e->ino != ino || strcmp(e->name, name))
+                continue;
+            facts->matched = true;
+            if (e->self_protect)
+                facts->self_protect = true;
+            else
+                facts->user_rule = true;
+            if (!e->inode)
+                facts->pending = true;
+        }
     }
     spin_unlock(&sus_path_lock);
     return 0;
@@ -1303,6 +1479,7 @@ bool sus_path_hide_from_apps(void)
 int sus_path_rule_match(const struct susfs_create_view *v,
                         struct sus_path_match *out)
 {
+    struct sus_path_index *idx;
     struct sus_path_entry *e;
 
     if (!v || !out)
@@ -1316,7 +1493,7 @@ int sus_path_rule_match(const struct susfs_create_view *v,
         /* An absent target has no inode; only pending path rules can answer.
          * Match the full path so a same-named file in another directory cannot
          * inherit the rule. */
-        if (!v->path[0]) {
+        if (!v->path[0] || !atomic_read(&sus_path_n_pending)) {
             spin_unlock(&sus_path_lock);
             return 0;
         }
@@ -1333,16 +1510,21 @@ int sus_path_rule_match(const struct susfs_create_view *v,
         spin_unlock(&sus_path_lock);
         return 0;
     }
-    list_for_each_entry(e, &sus_path_list, list) {
-        if (!e->inode || !e->ino)
-            continue;
-        if (e->dev != v->s_dev || e->ino != v->ino)
-            continue;
-        out->rule_matched = true;
-        if (e->self_protect)
-            out->self_protect = true;
-        else
-            out->ordinary_rule = true;
+    idx = sus_path_idx;
+    if (idx) {
+        u32 h = sus_path_hash(v->ino, idx->nbuckets);
+
+        for (e = idx->buckets[h]; e; e = e->hn[idx->which]) {
+            if (!e->inode || !e->ino)
+                continue;
+            if (e->dev != v->s_dev || e->ino != v->ino)
+                continue;
+            out->rule_matched = true;
+            if (e->self_protect)
+                out->self_protect = true;
+            else
+                out->ordinary_rule = true;
+        }
     }
     spin_unlock(&sus_path_lock);
     return 0;
@@ -2627,6 +2809,21 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
         mutex_unlock(&sus_path_lifecycle_lock);
         return -ESHUTDOWN;
     }
+    if (!sus_path_idx) {
+        struct sus_path_index *idx = sus_path_hash_alloc(SUS_PATH_HASH_MIN);
+
+        if (!idx) {
+            mutex_unlock(&sus_path_lifecycle_lock);
+            return -ENOMEM;
+        }
+        spin_lock(&sus_path_lock);
+        if (!sus_path_idx) {
+            sus_path_idx = idx;
+            idx = NULL;
+        }
+        spin_unlock(&sus_path_lock);
+        kvfree(idx);
+    }
     if (e->inode && READ_ONCE(sus_path_lifetime_watch)) {
         rc = susfs_sb_watch_add(e->sb);
         if (rc) {
@@ -2635,30 +2832,41 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
         }
     }
     spin_lock(&sus_path_lock);
-    list_for_each_entry(cur, &sus_path_list, list) {
-        if ((e->inode && cur->inode == e->inode) ||
-            (!e->inode && !cur->inode && !strcmp(cur->path, e->path))) {
+    if (merge_pending && e->inode && atomic_read(&sus_path_n_pending)) {
+        list_for_each_entry(cur, &sus_path_list, list) {
+            if (!cur->inode && !strcmp(cur->path, e->path)) {
+                cur->sb = e->sb;
+                cur->dev = e->dev;
+                cur->ino = e->ino;
+                strscpy(cur->name, e->name, sizeof(cur->name));
+                /* e was armed before publish: its inode points at our i_op copy and e->orig_iop
+                 * holds the original.  The copy now belongs to cur, so the original must move with
+                 * it - otherwise cur->orig_iop stays NULL, the restore on retire is a no-op, and
+                 * the inode keeps a pointer into this module after it is unloaded. */
+                cur->orig_iop = e->orig_iop;
+                e->orig_iop = NULL;
+                cur->inode = e->inode;
+                e->inode = NULL;
+                atomic_dec(&sus_path_n_pending);
+                sus_path_relax_mode(cur);
+                sus_path_hash_insert(cur);
+                rc = 1;
+                goto out;
+            }
+        }
+    }
+    if (e->inode) {
+        cur = sus_path_hash_find_inode(e->ino, e->inode);
+        if (cur) {
             rc = 1;
             goto out;
         }
-        if (merge_pending && e->inode && !cur->inode &&
-            !strcmp(cur->path, e->path)) {
-            cur->sb = e->sb;
-            cur->dev = e->dev;
-            cur->ino = e->ino;
-            strscpy(cur->name, e->name, sizeof(cur->name));
-            /* e was armed before publish: its inode points at our i_op copy and e->orig_iop
-             * holds the original.  The copy now belongs to cur, so the original must move with
-             * it - otherwise cur->orig_iop stays NULL, the restore on retire is a no-op, and
-             * the inode keeps a pointer into this module after it is unloaded. */
-            cur->orig_iop = e->orig_iop;
-            e->orig_iop = NULL;
-            cur->inode = e->inode;
-            e->inode = NULL;
-            atomic_dec(&sus_path_n_pending);
-            sus_path_relax_mode(cur);
-            rc = 1;
-            goto out;
+    } else if (atomic_read(&sus_path_n_pending)) {
+        list_for_each_entry(cur, &sus_path_list, list) {
+            if (!cur->inode && !strcmp(cur->path, e->path)) {
+                rc = 1;
+                goto out;
+            }
         }
     }
     if (sus_path_count >= SUS_PATH_MAX_ENTRIES) {
@@ -2673,8 +2881,10 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
         sus_path_relax_mode(e);
     else
         atomic_inc(&sus_path_n_pending);
+    sus_path_hash_insert(e);
 out:
     spin_unlock(&sus_path_lock);
+    sus_path_hash_maybe_grow();
     mutex_unlock(&sus_path_lifecycle_lock);
     return rc;
 }
@@ -3097,6 +3307,9 @@ void sus_path_exit(void)
     cancel_delayed_work_sync(&sus_path_pending_wq);
     mutex_lock(&sus_path_pending_lock);
     mutex_unlock(&sus_path_pending_lock);
+    /* The hash rebuild holds the writer lock; no resize may run while the table is torn
+     * down (a running one is waited for, a queued one is dropped). */
+    cancel_work_sync(&sus_path_hash_work);
     /* No walk can be in flight now, so the borrowed creds are ours to release. */
     sus_path_drop_caller_cred();
     if (sus_path_lookup_file_hooked) {
@@ -3143,6 +3356,10 @@ void sus_path_exit(void)
     while (sus_path_release_one(NULL, NULL, false))
         ;
     wait_event(sus_path_release_wait, !sus_path_releases_pending(NULL));
+    /* Every entry is off the hash by now (release_one unlinks before it frees), so the
+     * index arrays can go too. */
+    kvfree(sus_path_idx);
+    sus_path_idx = NULL;
     /* Every entry restored its inode's i_op before dropping the reference (see
      * sus_path_iop_restore()), so nothing points at these copies any more; the copies
      * themselves are ours and go with the module. */
