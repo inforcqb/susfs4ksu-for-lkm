@@ -244,9 +244,11 @@ int ks_expand_raw(const unsigned char *enc, const unsigned short *ti,
 		if (tt) {
 			const unsigned char *tp = tt + to;
 
-			while (*tp) {
+			for (;;) {
 				if (tp - tt >= KS_TT_SIZE)
 					return 0;
+				if (!*tp)
+					break;
 				if (skipped) {
 					if (max <= 1)
 						return 0;
