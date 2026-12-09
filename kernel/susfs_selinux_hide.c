@@ -7,13 +7,12 @@
  * by running a copy of the function with susfs_security_context_to_sid(_force).
  * A loadable module cannot replace the context parser inside security/selinux/ss,
  * so this layer replaces the three SELinux hook slots instead (ksu_lsm_hook) and:
- *   - a caller KernelSU itself trusts (the same allow predicate the su path
- *     asks) + hide enabled + value is a su context -> take the force-parse
- *     path, the state the kernel-patch form reaches;
- *   - everything else - an ordinary app, the detector, an isolated process -
- *     -> call the saved original, so SELinux still decides.  The su domain is
- *     trusted because the policy guards the transition, so this layer must
- *     never turn "an app tried" into "an app succeeded".
+ *   - app uid + hide enabled + value is a su context -> run the same
+ *     SETCURRENT / bounded / DYNTRANSITION / PTRACE checks the upstream
+ *     setprocattr form runs, then commit the sid only if they pass;
+ *   - everything else -> call the saved original, so SELinux still decides.
+ *     The su domain is trusted because the policy guards the transition, so
+ *     this layer must never turn "an app tried" into "an app succeeded".
  */
 
 #include <linux/kernel.h>
@@ -26,7 +25,6 @@
 
 #include "lsm_hook.h"
 #include "symbol_resolver.h"
-#include "ksu_allow_gate.h"
 #include "susfs_selinux_ctx.h"
 #include "susfs_selinux_hide.h"
 #include "susfs_log.h"
@@ -92,13 +90,9 @@ static bool susfs_selinux_should_spoof(const char *name, const void *value,
 		return false;
 	if (!susfs_selinux_is_su_context(value, size))
 		return false;
-	/* Detection: only a caller KernelSU would itself let run su may take
-	 * the spoof path (manager, shell, su-granted app).  An app outside that
-	 * set - the detector that reached uid >= 10000 included - falls through
-	 * to the original hook, and SELinux's own permission check answers.
-	 * Without this gate the direct sid write below turned every app's probe
-	 * into a real transition. */
-	return susfs_ksu_allow_current();
+	/* The upstream form applies the checks to every app uid; the SELinux
+	 * checks in the setter decide, so there is no extra trust gate here. */
+	return true;
 }
 
 #ifndef SUS_XATTR_MNT_ID_DECL
@@ -181,11 +175,9 @@ susfs_selinux_hide_inode_setxattr(SUS_XATTR_MNT_ID_DECL
 	susfs_lsm_inode_setxattr_fn orig =
 		(susfs_lsm_inode_setxattr_fn)sh_setxattr.original;
 
-	if (susfs_selinux_should_spoof(name, value, size)) {
-		/* force parse + isec->sid = sid (the built-in helper's
-		 * security_context_to_sid_force + isec update). */
-		return susfs_selinux_ctx_set_inode_sid(dentry, value, size);
-	}
+	/* The upstream setxattr form keeps SELinux's relabel/authorization
+	 * check; the module only gets the force-parse, so the original decides
+	 * for every caller (no direct isec->sid write). */
 	return orig ? orig(SUS_XATTR_MNT_ID_ARG dentry, name, value, size, flags) : 0;
 }
 
@@ -196,8 +188,8 @@ susfs_selinux_hide_inode_post_setxattr(struct dentry *dentry, const char *name,
 	susfs_lsm_inode_post_setxattr_fn orig =
 		(susfs_lsm_inode_post_setxattr_fn)sh_post_setxattr.original;
 
-	if (susfs_selinux_should_spoof(name, value, size))
-		return;		/* the inode keeps its old label, as before */
+	/* The setxattr hook no longer writes the label itself; let SELinux's
+	 * post hook update the inode's sid exactly like the upstream form. */
 	if (orig)
 		orig(dentry, name, value, size, flags);
 }
@@ -262,7 +254,8 @@ int susfs_selinux_hide_init(void)
 		SUSFS_LOGI("selinux_hide: setprocattr slot taken; displaced %pSb "
 			   "(pass-through calls it)\n", sh_setprocattr.original);
 	}
-	SUSFS_LOGI("selinux_hide: armed (app id >= %d, trust=ksu allow, "
+	SUSFS_LOGI("selinux_hide: armed (app id >= %d, "
+		   "checks=SETCURRENT/bounded/DYNTRANSITION/PTRACE, "
 		   "force=%d, ksu flag=%s, setprocattr=%s)\n",
 		   SUSFS_SELINUX_HIDE_MIN_UID, (int)susfs_selinux_hide_force,
 		   pfn_ksu_selinux_hide_running ? "found" : "missing",

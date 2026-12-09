@@ -25,11 +25,21 @@
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
+#include <linux/ptrace.h>
+#include <linux/sched/signal.h>
 
 #include "btf_layout.h"
 #include "hk.h"		/* hk_resolve: the HooKern symbol lookup */
 #include "susfs_selinux_ctx.h"
 #include "susfs_log.h"
+
+/* SELinux ABI values the upstream setprocattr checks pass to avc_has_perm().
+ * The class ids and permission bits are generated from the fixed classmap
+ * order, so they are stable across the GKI matrix. */
+#define SUSFS_SECCLASS_PROCESS		2
+#define SUSFS_PROCESS__PTRACE		0x00000080
+#define SUSFS_PROCESS__SETCURRENT	0x00040000
+#define SUSFS_PROCESS__DYNTRANSITION	0x00100000
 
 /* struct context { u32 user, role, type, len; struct mls_range range; char *str; } */
 static size_t off_ctx_len, off_ctx_str, ctx_size;
@@ -43,6 +53,8 @@ static size_t off_tsec_sid;		/* task_security_struct.sid */
 static unsigned long selinux_state_addr;
 static void *pfn_string_to_context_struct;
 static void *pfn_sidtab_context_to_sid;
+static void *pfn_avc_has_perm;
+static void *pfn_security_bounded_transition;
 
 static bool selinux_ctx_test;
 module_param_named(selinux_ctx_test, selinux_ctx_test, bool, 0644);
@@ -59,11 +71,19 @@ static int susfs_selinux_ctx_resolve(void)
 	if (!pfn_sidtab_context_to_sid)
 		pfn_sidtab_context_to_sid = (void *)hk_resolve(
 			"sidtab_context_to_sid");
+	if (!pfn_avc_has_perm)
+		pfn_avc_has_perm = (void *)hk_resolve("avc_has_perm");
+	if (!pfn_security_bounded_transition)
+		pfn_security_bounded_transition = (void *)hk_resolve(
+			"security_bounded_transition");
 	if (!selinux_state_addr || !pfn_string_to_context_struct ||
-	    !pfn_sidtab_context_to_sid) {
-		SUSFS_LOGI("selinux_ctx: symbols state=%px s2c=%px s2sid=%px\n",
+	    !pfn_sidtab_context_to_sid || !pfn_avc_has_perm ||
+	    !pfn_security_bounded_transition) {
+		SUSFS_LOGI("selinux_ctx: symbols state=%px s2c=%px s2sid=%px "
+			   "avc=%px bounded=%px\n",
 			   (void *)selinux_state_addr, pfn_string_to_context_struct,
-			   pfn_sidtab_context_to_sid);
+			   pfn_sidtab_context_to_sid, pfn_avc_has_perm,
+			   pfn_security_bounded_transition);
 		return -ENOENT;
 	}
 
@@ -285,21 +305,92 @@ int __nocfi susfs_selinux_ctx_set_inode_sid(struct dentry *dentry,
 	return 0;
 }
 
-/* setprocattr entry: the force sid replaces the current task's SELinux sid in
- * a private cred copy, then commit_creds publishes it (the built-in helper's
- * tsec->sid = sid; commit_creds(new)). */
+/* The upstream 2.4.0 setprocattr replacement authorizes the change before it
+ * commits it: self SETCURRENT, the bounded transition for a multi-threaded
+ * process, the dynamic transition, and the ptracer's PTRACE permission.  The
+ * kernel-patch form gets these from the security/ code it is built into; this
+ * module resolves the two AVC entry points by name and keeps the same order.
+ * The calls are indirect, so they must stay in __nocfi functions. */
+static int __nocfi noinline
+susfs_selinux_avc(u32 ssid, u32 tsid, u16 tclass, u32 requested)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+	typedef int (*fn_t)(u32, u32, u16, u32, void *);
+
+	return ((fn_t)pfn_avc_has_perm)(ssid, tsid, tclass, requested, NULL);
+#else
+	typedef int (*fn_t)(void *, u32, u32, u16, u32, void *);
+
+	return ((fn_t)pfn_avc_has_perm)((void *)selinux_state_addr, ssid, tsid,
+					tclass, requested, NULL);
+#endif
+}
+
+static int __nocfi noinline
+susfs_selinux_bounded_transition(u32 old_sid, u32 new_sid)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+	typedef int (*fn_t)(u32, u32);
+
+	return ((fn_t)pfn_security_bounded_transition)(old_sid, new_sid);
+#else
+	typedef int (*fn_t)(void *, u32, u32);
+
+	return ((fn_t)pfn_security_bounded_transition)((void *)selinux_state_addr,
+						       old_sid, new_sid);
+#endif
+}
+
+static u32 susfs_selinux_cred_sid(const struct cred *cred)
+{
+	void *tsec;
+
+	if (!cred)
+		return 0;
+	tsec = READ_ONCE(*(void **)((char *)cred + off_cred_security));
+	if (!tsec)
+		return 0;
+	tsec = (char *)tsec + off_cred_base;
+	return READ_ONCE(*(u32 *)((char *)tsec + off_tsec_sid));
+}
+
+static u32 susfs_selinux_ptrace_sid(void)
+{
+	struct task_struct *tracer;
+	u32 sid = 0;
+
+	rcu_read_lock();
+	tracer = ptrace_parent(current);
+	if (tracer)
+		sid = susfs_selinux_cred_sid(__task_cred(tracer));
+	rcu_read_unlock();
+	return sid;
+}
+
+/* setprocattr entry: the upstream order is self SETCURRENT, context->sid,
+ * bounded transition (multi-threaded only), DYNTRANSITION, and the ptracer's
+ * PTRACE permission; only then is tsec->sid written and commit_creds called. */
 int __nocfi susfs_selinux_ctx_set_current_sid(const void *value, size_t size)
 {
 	struct cred *cred;
 	void *tsec;
-	u32 sid = 0;
+	u32 sid = 0, mysid, old_sid, ptsid;
 	int rc;
 
 	if (!value || !size)
 		return -EINVAL;
+	if (!pfn_avc_has_perm || !pfn_security_bounded_transition)
+		return -ENOENT;
+	mysid = susfs_selinux_cred_sid(current_cred());
+	rc = susfs_selinux_avc(mysid, mysid, SUSFS_SECCLASS_PROCESS,
+			       SUSFS_PROCESS__SETCURRENT);
+	if (rc)
+		return rc;
 	rc = susfs_security_context_to_sid_force(value, size, 0, &sid);
 	if (rc)
 		return rc;
+	if (!sid)
+		return -EINVAL;
 	cred = prepare_creds();
 	if (!cred)
 		return -ENOMEM;
@@ -309,7 +400,27 @@ int __nocfi susfs_selinux_ctx_set_current_sid(const void *value, size_t size)
 		return -ENOENT;
 	}
 	tsec = (char *)tsec + off_cred_base;
+	old_sid = READ_ONCE(*(u32 *)((char *)tsec + off_tsec_sid));
+	if (!current_is_single_threaded()) {
+		rc = susfs_selinux_bounded_transition(old_sid, sid);
+		if (rc)
+			goto abort;
+	}
+	rc = susfs_selinux_avc(old_sid, sid, SUSFS_SECCLASS_PROCESS,
+			       SUSFS_PROCESS__DYNTRANSITION);
+	if (rc)
+		goto abort;
+	ptsid = susfs_selinux_ptrace_sid();
+	if (ptsid) {
+		rc = susfs_selinux_avc(ptsid, sid, SUSFS_SECCLASS_PROCESS,
+				       SUSFS_PROCESS__PTRACE);
+		if (rc)
+			goto abort;
+	}
 	*(u32 *)((char *)tsec + off_tsec_sid) = sid;
 	commit_creds(cred);
 	return 0;
+abort:
+	put_cred(cred);
+	return rc;
 }
