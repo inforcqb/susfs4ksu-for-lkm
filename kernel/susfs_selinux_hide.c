@@ -7,9 +7,13 @@
  * by running a copy of the function with susfs_security_context_to_sid(_force).
  * A loadable module cannot replace the context parser inside security/selinux/ss,
  * so this layer replaces the three SELinux hook slots instead (ksu_lsm_hook) and:
- *   - app caller (uid % 100000 >= 10000) + hide enabled + value is a su context
- *     -> succeed, exactly like the upstream force parse did (0 / size);
- *   - everything else -> call the saved original, so SELinux still decides.
+ *   - a caller KernelSU itself trusts (the same allow predicate the su path
+ *     asks) + hide enabled + value is a su context -> take the force-parse
+ *     path, the state the kernel-patch form reaches;
+ *   - everything else - an ordinary app, the detector, an isolated process -
+ *     -> call the saved original, so SELinux still decides.  The su domain is
+ *     trusted because the policy guards the transition, so this layer must
+ *     never turn "an app tried" into "an app succeeded".
  */
 
 #include <linux/kernel.h>
@@ -22,12 +26,14 @@
 
 #include "lsm_hook.h"
 #include "symbol_resolver.h"
+#include "ksu_allow_gate.h"
 #include "susfs_selinux_ctx.h"
 #include "susfs_selinux_hide.h"
 #include "susfs_log.h"
 
 
 #define SUSFS_SELINUX_HIDE_MIN_UID 10000
+#define SUSFS_PER_USER_RANGE 100000
 
 /* Default: follow KernelSU's own switch; selinux_hide_force=1 makes the layer
  * effective even when that variable is not resolvable (older managers). */
@@ -70,7 +76,12 @@ static bool susfs_selinux_is_su_context(const void *value, size_t size)
 static bool susfs_selinux_should_spoof(const char *name, const void *value,
 				       size_t size)
 {
-	if (current_uid().val < SUSFS_SELINUX_HIDE_MIN_UID)
+	uid_t uid = current_uid().val;
+
+	/* The app id, not the raw uid: a secondary user's system uid (e.g.
+	 * 1001000) is not an app caller, and the old raw comparison said it
+	 * was. */
+	if (uid % SUSFS_PER_USER_RANGE < SUSFS_SELINUX_HIDE_MIN_UID)
 		return false;
 	if (!susfs_selinux_hide_enabled())
 		return false;
@@ -79,7 +90,15 @@ static bool susfs_selinux_should_spoof(const char *name, const void *value,
 	if (!name ||
 	    (strcmp(name, XATTR_NAME_SELINUX) && strcmp(name, "current")))
 		return false;
-	return susfs_selinux_is_su_context(value, size);
+	if (!susfs_selinux_is_su_context(value, size))
+		return false;
+	/* Detection: only a caller KernelSU would itself let run su may take
+	 * the spoof path (manager, shell, su-granted app).  An app outside that
+	 * set - the detector that reached uid >= 10000 included - falls through
+	 * to the original hook, and SELinux's own permission check answers.
+	 * Without this gate the direct sid write below turned every app's probe
+	 * into a real transition. */
+	return susfs_ksu_allow_current();
 }
 
 #ifndef SUS_XATTR_MNT_ID_DECL
@@ -243,8 +262,8 @@ int susfs_selinux_hide_init(void)
 		SUSFS_LOGI("selinux_hide: setprocattr slot taken; displaced %pSb "
 			   "(pass-through calls it)\n", sh_setprocattr.original);
 	}
-	SUSFS_LOGI("selinux_hide: armed (uid >= %d, force=%d, ksu flag=%s, "
-		   "setprocattr=%s)\n",
+	SUSFS_LOGI("selinux_hide: armed (app id >= %d, trust=ksu allow, "
+		   "force=%d, ksu flag=%s, setprocattr=%s)\n",
 		   SUSFS_SELINUX_HIDE_MIN_UID, (int)susfs_selinux_hide_force,
 		   pfn_ksu_selinux_hide_running ? "found" : "missing",
 		   susfs_selinux_hide_setprocattr_ok ? "on" : "off");

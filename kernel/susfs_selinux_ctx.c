@@ -37,7 +37,8 @@ static size_t off_state_policy, off_policy_sidtab, off_policy_policydb;
 /* The sid-bearing fields the entry layer updates, all from BTF as well. */
 static size_t off_isec_sid;		/* inode_security_struct.sid */
 static size_t off_isec_base;		/* SELinux slot inside inode->i_security (per-LSM blob) */
-static size_t off_cred_security;	/* cred.security (the SELinux blob) */
+static size_t off_cred_security;	/* cred.security (the LSM blob pointer) */
+static size_t off_cred_base;		/* SELinux slot inside cred->security (per-LSM blob) */
 static size_t off_tsec_sid;		/* task_security_struct.sid */
 static unsigned long selinux_state_addr;
 static void *pfn_string_to_context_struct;
@@ -105,29 +106,45 @@ static int susfs_selinux_ctx_resolve(void)
 		rc = -EINVAL;
 	}
 	if (!rc) {
-		/* Android 5.15 allocates inode->i_security as a per-LSM blob; the
-		 * SELinux slot starts at selinux_blob_sizes.lbs_inode.  A kernel
-		 * without that symbol keeps base 0 (the older single-struct shape).
-		 * Not doing this wrote the sid over list.next and panicked. */
+		/* Android 5.15 allocates inode->i_security and cred->security as
+		 * per-LSM blobs; the SELinux slots start at
+		 * selinux_blob_sizes.lbs_inode / .lbs_cred.  A kernel without the
+		 * symbol keeps both bases 0 (the older single-struct shape).  Not
+		 * doing the inode base wrote the sid over list.next and panicked;
+		 * not doing the cred base read the wrong slot of a mixed blob. */
 		unsigned long blob_sizes = hk_resolve("selinux_blob_sizes");
+		size_t lbs_off;
+		int val;
 
 		off_isec_base = 0;
+		off_cred_base = 0;
 		if (blob_sizes) {
-			size_t lbs_inode_off;
-
 			if (susfs_btf_member_offset("lsm_blob_sizes", "lbs_inode",
-						    "int", &lbs_inode_off)) {
+						    "int", &lbs_off)) {
 				SUSFS_LOGI("selinux_ctx: no lsm_blob_sizes.lbs_inode offset\n");
 				rc = -EINVAL;
 			} else {
-				int val = READ_ONCE(*(int *)((char *)blob_sizes +
-							     lbs_inode_off));
-
+				val = READ_ONCE(*(int *)((char *)blob_sizes + lbs_off));
 				if (val < 0 || val > 4096) {
 					SUSFS_LOGI("selinux_ctx: bad lbs_inode %d\n", val);
 					rc = -EINVAL;
 				} else {
 					off_isec_base = (size_t)val;
+				}
+			}
+			if (!rc) {
+				if (susfs_btf_member_offset("lsm_blob_sizes", "lbs_cred",
+							    "int", &lbs_off)) {
+					SUSFS_LOGI("selinux_ctx: no lsm_blob_sizes.lbs_cred offset\n");
+					rc = -EINVAL;
+				} else {
+					val = READ_ONCE(*(int *)((char *)blob_sizes + lbs_off));
+					if (val < 0 || val > 4096) {
+						SUSFS_LOGI("selinux_ctx: bad lbs_cred %d\n", val);
+						rc = -EINVAL;
+					} else {
+						off_cred_base = (size_t)val;
+					}
 				}
 			}
 		}
@@ -145,10 +162,12 @@ static int susfs_selinux_ctx_resolve(void)
 	if (!rc)
 		SUSFS_LOGI("selinux_ctx: offsets state.policy=%zu po.sidtab=%zu "
 			   "po.policydb=%zu ctx.len=%zu ctx.str=%zu size=%zu "
-			   "isec.base=%zu isec.sid=%zu cred.security=%zu tsec.sid=%zu\n",
+			   "isec.base=%zu isec.sid=%zu cred.security=%zu "
+			   "cred.base=%zu tsec.sid=%zu\n",
 			   off_state_policy, off_policy_sidtab, off_policy_policydb,
 			   off_ctx_len, off_ctx_str, ctx_size, off_isec_base,
-			   off_isec_sid, off_cred_security, off_tsec_sid);
+			   off_isec_sid, off_cred_security, off_cred_base,
+			   off_tsec_sid);
 	return rc;
 }
 
@@ -289,6 +308,7 @@ int __nocfi susfs_selinux_ctx_set_current_sid(const void *value, size_t size)
 		put_cred(cred);
 		return -ENOENT;
 	}
+	tsec = (char *)tsec + off_cred_base;
 	*(u32 *)((char *)tsec + off_tsec_sid) = sid;
 	commit_creds(cred);
 	return 0;
