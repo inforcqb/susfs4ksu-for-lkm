@@ -380,6 +380,9 @@ int __nocfi susfs_selinux_ctx_set_current_sid(const void *value, size_t size)
 
 	if (!value || !size)
 		return -EINVAL;
+	rc = susfs_selinux_ctx_resolve();
+	if (rc)
+		return rc;
 	if (!pfn_avc_has_perm || !pfn_security_bounded_transition)
 		return -ENOENT;
 	mysid = susfs_selinux_cred_sid(current_cred());
