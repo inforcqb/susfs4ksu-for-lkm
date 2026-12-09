@@ -538,6 +538,9 @@ int __nocfi susfs_selinux_ctx_check_inode_setxattr(const void *mnt,
 	(void)flags;
 	if (!dentry || !value || !size)
 		return -EINVAL;
+	rc = susfs_selinux_ctx_resolve();
+	if (rc)
+		return rc;
 	if (!pfn_inode_owner_or_capable || !pfn_security_validate_transition ||
 	    !pfn_capable)
 		return -ENOENT;
@@ -594,6 +597,9 @@ int __nocfi susfs_selinux_ctx_post_inode_setxattr(struct dentry *dentry,
 
 	if (!dentry || !value || !size)
 		return -EINVAL;
+	rc = susfs_selinux_ctx_resolve();
+	if (rc)
+		return rc;
 	inode = d_backing_inode(dentry);
 	if (!inode || !inode->i_security)
 		return -EINVAL;
