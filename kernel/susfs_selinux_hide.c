@@ -100,14 +100,17 @@ static bool susfs_selinux_should_spoof(const char *name, const void *value,
 #define SUS_XATTR_MNT_ID_DECL	struct mnt_idmap *idmap,
 #define SUS_XATTR_MNT_ID_TYPE	struct mnt_idmap *,
 #define SUS_XATTR_MNT_ID_ARG	idmap,
+#define SUS_XATTR_MNT_ID_PTR	idmap
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
 #define SUS_XATTR_MNT_ID_DECL	struct user_namespace *mnt_userns,
 #define SUS_XATTR_MNT_ID_TYPE	struct user_namespace *,
 #define SUS_XATTR_MNT_ID_ARG	mnt_userns,
+#define SUS_XATTR_MNT_ID_PTR	mnt_userns
 #else	/* before idmapped mounts (v5.12) the hook never received an id mapping */
 #define SUS_XATTR_MNT_ID_DECL
 #define SUS_XATTR_MNT_ID_TYPE
 #define SUS_XATTR_MNT_ID_ARG
+#define SUS_XATTR_MNT_ID_PTR	NULL
 #endif
 #endif
 
@@ -175,9 +178,11 @@ susfs_selinux_hide_inode_setxattr(SUS_XATTR_MNT_ID_DECL
 	susfs_lsm_inode_setxattr_fn orig =
 		(susfs_lsm_inode_setxattr_fn)sh_setxattr.original;
 
-	/* The upstream setxattr form keeps SELinux's relabel/authorization
-	 * check; the module only gets the force-parse, so the original decides
-	 * for every caller (no direct isec->sid write). */
+	/* The upstream 2.4.0 form runs the relabel/validate/associate checks
+	 * with the force-parse; only an app uid + su context takes that path. */
+	if (susfs_selinux_should_spoof(name, value, size))
+		return susfs_selinux_ctx_check_inode_setxattr(
+			SUS_XATTR_MNT_ID_PTR, dentry, name, value, size, flags);
 	return orig ? orig(SUS_XATTR_MNT_ID_ARG dentry, name, value, size, flags) : 0;
 }
 
@@ -188,8 +193,12 @@ susfs_selinux_hide_inode_post_setxattr(struct dentry *dentry, const char *name,
 	susfs_lsm_inode_post_setxattr_fn orig =
 		(susfs_lsm_inode_post_setxattr_fn)sh_post_setxattr.original;
 
-	/* The setxattr hook no longer writes the label itself; let SELinux's
-	 * post hook update the inode's sid exactly like the upstream form. */
+	/* The upstream 2.4.0 post force-parses and updates the inode's sid for
+	 * the same callers the setxattr check admitted. */
+	if (susfs_selinux_should_spoof(name, value, size)) {
+		susfs_selinux_ctx_post_inode_setxattr(dentry, value, size);
+		return;
+	}
 	if (orig)
 		orig(dentry, name, value, size, flags);
 }

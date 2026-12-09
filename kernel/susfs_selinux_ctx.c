@@ -27,6 +27,7 @@
 #include <linux/dcache.h>
 #include <linux/fs.h>
 #include <linux/ptrace.h>
+#include <linux/spinlock.h>
 #include <linux/sched/signal.h>
 
 #include "btf_layout.h"
@@ -38,9 +39,16 @@
  * The class ids and permission bits are generated from the fixed classmap
  * order, so they are stable across the GKI matrix. */
 #define SUSFS_SECCLASS_PROCESS		2
+#define SUSFS_SECCLASS_FILESYSTEM	5
 #define SUSFS_PROCESS__PTRACE		0x00000080
 #define SUSFS_PROCESS__SETCURRENT	0x00040000
 #define SUSFS_PROCESS__DYNTRANSITION	0x00100000
+#define SUSFS_FILE__RELABELFROM		0x00000080
+#define SUSFS_FILE__RELABELTO		0x00000100
+#define SUSFS_FILESYSTEM__ASSOCIATE	0x00000040
+#define SUSFS_SBLABEL_MNT		0x00000001
+#define SUSFS_LABEL_INITIALIZED		1
+#define SUSFS_CAP_MAC_ADMIN		33
 
 /* struct context { u32 user, role, type, len; struct mls_range range; char *str; } */
 static size_t off_ctx_len, off_ctx_str, ctx_size;
@@ -51,6 +59,12 @@ static size_t off_isec_base;		/* SELinux slot inside inode->i_security (per-LSM 
 static size_t off_cred_security;	/* cred.security (the LSM blob pointer) */
 static size_t off_cred_base;		/* SELinux slot inside cred->security (per-LSM blob) */
 static size_t off_tsec_sid;		/* task_security_struct.sid */
+static size_t off_lbs_superblock;	/* SELinux slot inside sb->s_security */
+static size_t off_sbsec_flags, off_sbsec_sid;
+static size_t off_isec_sclass, off_isec_init, off_isec_lock;
+static void *pfn_inode_owner_or_capable;
+static void *pfn_security_validate_transition;
+static void *pfn_capable;
 static unsigned long selinux_state_addr;
 static void *pfn_string_to_context_struct;
 static void *pfn_sidtab_context_to_sid;
@@ -77,14 +91,25 @@ static int susfs_selinux_ctx_resolve(void)
 	if (!pfn_security_bounded_transition)
 		pfn_security_bounded_transition = (void *)hk_resolve(
 			"security_bounded_transition");
+	if (!pfn_inode_owner_or_capable)
+		pfn_inode_owner_or_capable = (void *)hk_resolve(
+			"inode_owner_or_capable");
+	if (!pfn_security_validate_transition)
+		pfn_security_validate_transition = (void *)hk_resolve(
+			"security_validate_transition");
+	if (!pfn_capable)
+		pfn_capable = (void *)hk_resolve("capable");
 	if (!selinux_state_addr || !pfn_string_to_context_struct ||
 	    !pfn_sidtab_context_to_sid || !pfn_avc_has_perm ||
-	    !pfn_security_bounded_transition) {
+	    !pfn_security_bounded_transition || !pfn_inode_owner_or_capable ||
+	    !pfn_security_validate_transition || !pfn_capable) {
 		SUSFS_LOGI("selinux_ctx: symbols state=%px s2c=%px s2sid=%px "
-			   "avc=%px bounded=%px\n",
+			   "avc=%px bounded=%px owner=%px validate=%px capable=%px\n",
 			   (void *)selinux_state_addr, pfn_string_to_context_struct,
 			   pfn_sidtab_context_to_sid, pfn_avc_has_perm,
-			   pfn_security_bounded_transition);
+			   pfn_security_bounded_transition,
+			   pfn_inode_owner_or_capable,
+			   pfn_security_validate_transition, pfn_capable);
 		return -ENOENT;
 	}
 
@@ -124,6 +149,31 @@ static int susfs_selinux_ctx_resolve(void)
 	if (!rc && susfs_btf_member_offset("inode_security_struct", "sid",
 					   "uint", &off_isec_sid)) {
 		SUSFS_LOGI("selinux_ctx: no inode_security_struct.sid offset\n");
+		rc = -EINVAL;
+	}
+	if (!rc && susfs_btf_member_offset_any("inode_security_struct",
+					       "sclass", &off_isec_sclass)) {
+		SUSFS_LOGI("selinux_ctx: no inode_security_struct.sclass offset\n");
+		rc = -EINVAL;
+	}
+	if (!rc && susfs_btf_member_offset_any("inode_security_struct",
+					       "initialized", &off_isec_init)) {
+		SUSFS_LOGI("selinux_ctx: no inode_security_struct.initialized offset\n");
+		rc = -EINVAL;
+	}
+	if (!rc && susfs_btf_member_offset_any("inode_security_struct",
+					       "lock", &off_isec_lock)) {
+		SUSFS_LOGI("selinux_ctx: no inode_security_struct.lock offset\n");
+		rc = -EINVAL;
+	}
+	if (!rc && susfs_btf_member_offset_any("superblock_security_struct",
+					       "flags", &off_sbsec_flags)) {
+		SUSFS_LOGI("selinux_ctx: no superblock_security_struct.flags offset\n");
+		rc = -EINVAL;
+	}
+	if (!rc && susfs_btf_member_offset_any("superblock_security_struct",
+					       "sid", &off_sbsec_sid)) {
+		SUSFS_LOGI("selinux_ctx: no superblock_security_struct.sid offset\n");
 		rc = -EINVAL;
 	}
 	if (!rc) {
@@ -168,6 +218,22 @@ static int susfs_selinux_ctx_resolve(void)
 					}
 				}
 			}
+			if (!rc) {
+				if (susfs_btf_member_offset("lsm_blob_sizes",
+							    "lbs_superblock",
+							    "int", &lbs_off)) {
+					SUSFS_LOGI("selinux_ctx: no lsm_blob_sizes.lbs_superblock offset\n");
+					rc = -EINVAL;
+				} else {
+					val = READ_ONCE(*(int *)((char *)blob_sizes + lbs_off));
+					if (val < 0 || val > 4096) {
+						SUSFS_LOGI("selinux_ctx: bad lbs_superblock %d\n", val);
+						rc = -EINVAL;
+					} else {
+						off_lbs_superblock = (size_t)val;
+					}
+				}
+			}
 		}
 	}
 	if (!rc && susfs_btf_member_offset_any("cred", "security",
@@ -183,12 +249,16 @@ static int susfs_selinux_ctx_resolve(void)
 	if (!rc)
 		SUSFS_LOGI("selinux_ctx: offsets state.policy=%zu po.sidtab=%zu "
 			   "po.policydb=%zu ctx.len=%zu ctx.str=%zu size=%zu "
-			   "isec.base=%zu isec.sid=%zu cred.security=%zu "
-			   "cred.base=%zu tsec.sid=%zu\n",
+			   "isec.base=%zu isec.sid=%zu isec.sclass=%zu "
+			   "isec.init=%zu isec.lock=%zu cred.security=%zu "
+			   "cred.base=%zu tsec.sid=%zu sbsec.flags=%zu "
+			   "sbsec.sid=%zu lbs.sb=%zu\n",
 			   off_state_policy, off_policy_sidtab, off_policy_policydb,
 			   off_ctx_len, off_ctx_str, ctx_size, off_isec_base,
-			   off_isec_sid, off_cred_security, off_cred_base,
-			   off_tsec_sid);
+			   off_isec_sid, off_isec_sclass, off_isec_init,
+			   off_isec_lock, off_cred_security, off_cred_base,
+			   off_tsec_sid, off_sbsec_flags, off_sbsec_sid,
+			   off_lbs_superblock);
 	return rc;
 }
 
@@ -197,8 +267,9 @@ typedef int (*susfs_string_to_context_fn)(void *policydb, void *sidtab,
 					  u32 def_sid);
 typedef int (*susfs_sidtab_to_sid_fn)(void *sidtab, void *ctx, u32 *sid);
 
-int __nocfi susfs_security_context_to_sid_force(const char *scontext, u32 len,
-						u32 def_sid, u32 *sid)
+static int __nocfi
+susfs_security_context_to_sid(const char *scontext, u32 len,
+			      u32 def_sid, u32 *sid, bool force)
 {
 	susfs_string_to_context_fn string_to_context;
 	susfs_sidtab_to_sid_fn sidtab_to_sid;
@@ -241,7 +312,7 @@ int __nocfi susfs_security_context_to_sid_force(const char *scontext, u32 len,
 	}
 
 	rc = string_to_context(policydb, sidtab, buf, ctx, def_sid);
-	if (rc == -EINVAL) {
+	if (rc == -EINVAL && force) {
 		/* undefined context: store it as uninterpreted, exactly the
 		 * force branch of the built-in helper. */
 		str = kstrdup(buf, GFP_ATOMIC);
@@ -265,6 +336,12 @@ out:
 	return rc;
 }
 
+int __nocfi susfs_security_context_to_sid_force(const char *scontext, u32 len,
+						u32 def_sid, u32 *sid)
+{
+	return susfs_security_context_to_sid(scontext, len, def_sid, sid, true);
+}
+
 static int selinux_ctx_probe_done;
 
 void susfs_selinux_ctx_probe(void)
@@ -280,30 +357,6 @@ void susfs_selinux_ctx_probe(void)
 						 sizeof(probe_ctx) - 1, 0, &sid);
 	SUSFS_LOGI("selinux_ctx: force parse '%s' rc=%d sid=%u\n",
 		   probe_ctx, rc, sid);
-}
-
-/* setxattr entry: the force sid replaces the inode's SELinux sid, so the
- * relabel the built-in helper writes (isec->sid = newsid) happens here too.
- * 5.15 single-LSM blob: inode->i_security is the inode_security_struct. */
-int __nocfi susfs_selinux_ctx_set_inode_sid(struct dentry *dentry,
-					    const void *value, size_t size)
-{
-	struct inode *inode;
-	void *isec;
-	u32 sid = 0;
-	int rc;
-
-	if (!dentry || !value || !size)
-		return -EINVAL;
-	rc = susfs_security_context_to_sid_force(value, size, 0, &sid);
-	if (rc)
-		return rc;
-	inode = d_backing_inode(dentry);
-	if (!inode || !inode->i_security)
-		return -ENOENT;
-	isec = (char *)inode->i_security + off_isec_base;
-	*(u32 *)((char *)isec + off_isec_sid) = sid;
-	return 0;
 }
 
 /* The upstream 2.4.0 setprocattr replacement authorizes the change before it
@@ -427,4 +480,134 @@ int __nocfi susfs_selinux_ctx_set_current_sid(const void *value, size_t size)
 abort:
 	put_cred(cred);
 	return rc;
+}
+
+/* inode_setxattr/post_setxattr: the upstream 2.4.0 form copies
+ * selinux_inode_setxattr/post_setxattr with susfs_security_context_to_sid(_
+ * force); keep the same check order.  Only security.selinux reaches here. */
+static int __nocfi noinline
+susfs_selinux_owner_or_capable(const void *mnt, struct inode *inode)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+	typedef int (*fn_t)(struct mnt_idmap *, struct inode *);
+	return ((fn_t)pfn_inode_owner_or_capable)((struct mnt_idmap *)mnt, inode);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+	typedef int (*fn_t)(struct user_namespace *, struct inode *);
+	return ((fn_t)pfn_inode_owner_or_capable)((struct user_namespace *)mnt, inode);
+#else
+	typedef int (*fn_t)(struct inode *);
+	(void)mnt;
+	return ((fn_t)pfn_inode_owner_or_capable)(inode);
+#endif
+}
+
+static int __nocfi noinline
+susfs_selinux_validate(u32 old_sid, u32 new_sid, u32 task_sid, u16 tclass)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+	typedef int (*fn_t)(u32, u32, u32, u16);
+	return ((fn_t)pfn_security_validate_transition)(old_sid, new_sid,
+							task_sid, tclass);
+#else
+	typedef int (*fn_t)(void *, u32, u32, u32, u16);
+	return ((fn_t)pfn_security_validate_transition)((void *)selinux_state_addr,
+							old_sid, new_sid,
+							task_sid, tclass);
+#endif
+}
+
+static int __nocfi noinline susfs_selinux_capable(int cap)
+{
+	typedef int (*fn_t)(int);
+	return ((fn_t)pfn_capable)(cap);
+}
+
+int __nocfi susfs_selinux_ctx_check_inode_setxattr(const void *mnt,
+						   struct dentry *dentry,
+						   const char *name,
+						   const void *value,
+						   size_t size, int flags)
+{
+	struct inode *inode;
+	void *isec, *sbsec;
+	u32 sid, newsid;
+	u16 sclass;
+	int rc;
+
+	(void)name;
+	(void)flags;
+	if (!dentry || !value || !size)
+		return -EINVAL;
+	if (!pfn_inode_owner_or_capable || !pfn_security_validate_transition ||
+	    !pfn_capable)
+		return -ENOENT;
+	inode = d_backing_inode(dentry);
+	if (!inode || !inode->i_security || !inode->i_sb)
+		return -EINVAL;
+	if (!selinux_state_addr ||
+	    !READ_ONCE(*(void **)(selinux_state_addr + off_state_policy)))
+		return susfs_selinux_owner_or_capable(mnt, inode) ? 0 : -EPERM;
+	if (!inode->i_sb->s_security)
+		return -EINVAL;
+	sbsec = (char *)inode->i_sb->s_security + off_lbs_superblock;
+	if (!(READ_ONCE(*(u32 *)((char *)sbsec + off_sbsec_flags)) &
+	      SUSFS_SBLABEL_MNT))
+		return -EOPNOTSUPP;
+	if (!susfs_selinux_owner_or_capable(mnt, inode))
+		return -EPERM;
+	isec = (char *)inode->i_security + off_isec_base;
+	sid = susfs_selinux_cred_sid(current_cred());
+	sclass = READ_ONCE(*(u16 *)((char *)isec + off_isec_sclass));
+	rc = susfs_selinux_avc(sid,
+			       READ_ONCE(*(u32 *)((char *)isec + off_isec_sid)),
+			       sclass, SUSFS_FILE__RELABELFROM);
+	if (rc)
+		return rc;
+	rc = susfs_security_context_to_sid(value, size, 0, &newsid, false);
+	if (rc == -EINVAL) {
+		if (!susfs_selinux_capable(SUSFS_CAP_MAC_ADMIN))
+			return rc;
+		rc = susfs_security_context_to_sid(value, size, 0, &newsid, true);
+	}
+	if (rc)
+		return rc;
+	rc = susfs_selinux_avc(sid, newsid, sclass, SUSFS_FILE__RELABELTO);
+	if (rc)
+		return rc;
+	rc = susfs_selinux_validate(READ_ONCE(*(u32 *)((char *)isec + off_isec_sid)),
+				    newsid, sid, sclass);
+	if (rc)
+		return rc;
+	return susfs_selinux_avc(newsid,
+				 READ_ONCE(*(u32 *)((char *)sbsec + off_sbsec_sid)),
+				 SUSFS_SECCLASS_FILESYSTEM,
+				 SUSFS_FILESYSTEM__ASSOCIATE);
+}
+
+int __nocfi susfs_selinux_ctx_post_inode_setxattr(struct dentry *dentry,
+						  const void *value, size_t size)
+{
+	struct inode *inode;
+	void *isec;
+	u32 newsid;
+	int rc;
+
+	if (!dentry || !value || !size)
+		return -EINVAL;
+	inode = d_backing_inode(dentry);
+	if (!inode || !inode->i_security)
+		return -EINVAL;
+	if (!selinux_state_addr ||
+	    !READ_ONCE(*(void **)(selinux_state_addr + off_state_policy)))
+		return 0;
+	rc = susfs_security_context_to_sid(value, size, 0, &newsid, true);
+	if (rc)
+		return rc;
+	isec = (char *)inode->i_security + off_isec_base;
+	spin_lock((spinlock_t *)((char *)isec + off_isec_lock));
+	WRITE_ONCE(*(u32 *)((char *)isec + off_isec_sid), newsid);
+	WRITE_ONCE(*(u8 *)((char *)isec + off_isec_init),
+		   SUSFS_LABEL_INITIALIZED);
+	spin_unlock((spinlock_t *)((char *)isec + off_isec_lock));
+	return 0;
 }
