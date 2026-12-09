@@ -561,6 +561,21 @@ int __nocfi susfs_selinux_ctx_check_inode_setxattr(const void *mnt,
 	isec = (char *)inode->i_security + off_isec_base;
 	sid = susfs_selinux_cred_sid(current_cred());
 	sclass = READ_ONCE(*(u16 *)((char *)isec + off_isec_sclass));
+	if (off_isec_sclass > 0x1000 || off_sbsec_flags > 0x1000 ||
+	    off_sbsec_sid > 0x1000 || off_lbs_superblock > 0x1000 ||
+	    off_isec_lock > 0x1000 || !sclass || sclass > 256 ||
+	    !sid || sid > 0x100000 ||
+	    READ_ONCE(*(u32 *)((char *)isec + off_isec_sid)) > 0x100000 ||
+	    READ_ONCE(*(u32 *)((char *)sbsec + off_sbsec_sid)) > 0x100000) {
+		SUSFS_LOGI("selinux_ctx: setxattr guard sclass=%u sid=%u "
+			   "isec=%u sbsec=%u offs sclass=%zu/%zu/%zu/%zu/%zu\n",
+			   sclass, sid,
+			   READ_ONCE(*(u32 *)((char *)isec + off_isec_sid)),
+			   READ_ONCE(*(u32 *)((char *)sbsec + off_sbsec_sid)),
+			   off_isec_sclass, off_sbsec_flags, off_sbsec_sid,
+			   off_lbs_superblock, off_isec_lock);
+		return -EINVAL;
+	}
 	rc = susfs_selinux_avc(sid,
 			       READ_ONCE(*(u32 *)((char *)isec + off_isec_sid)),
 			       sclass, SUSFS_FILE__RELABELFROM);
@@ -609,6 +624,9 @@ int __nocfi susfs_selinux_ctx_post_inode_setxattr(struct dentry *dentry,
 	rc = susfs_security_context_to_sid(value, size, 0, &newsid, true);
 	if (rc)
 		return rc;
+	if (!newsid || newsid > 0x100000 || off_isec_sid > 0x1000 ||
+	    off_isec_init > 0x1000 || off_isec_lock > 0x1000)
+		return -EINVAL;
 	isec = (char *)inode->i_security + off_isec_base;
 	spin_lock((spinlock_t *)((char *)isec + off_isec_lock));
 	WRITE_ONCE(*(u32 *)((char *)isec + off_isec_sid), newsid);
