@@ -105,6 +105,27 @@ jobs:
             fi
           done
 
+      - name: Export GKI android13-5.15 kernel for QEMU
+        if: matrix.variant == 'android13-5.15'
+        run: |
+          set -x
+          ls -l "$KDIR/vmlinux" "$KDIR/System.map" "$KDIR/arch/arm64/boot/Image" 2>&1 || true
+          if [ ! -f "$KDIR/arch/arm64/boot/Image" ] || [ ! -f "$KDIR/vmlinux" ]; then
+            make -C "$KDIR" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 Image -j"$(nproc)" 2>&1 | tail -30
+          fi
+          mkdir -p "$RUNNER_TEMP/qemu-kernel"
+          cp -v "$KDIR/arch/arm64/boot/Image" "$RUNNER_TEMP/qemu-kernel/" 2>&1 || true
+          cp -v "$KDIR/vmlinux" "$RUNNER_TEMP/qemu-kernel/" 2>&1 || true
+          cp -v "$KDIR/System.map" "$RUNNER_TEMP/qemu-kernel/" 2>&1 || true
+          ls -l "$RUNNER_TEMP/qemu-kernel"
+      - uses: actions/upload-artifact@v6
+        if: matrix.variant == 'android13-5.15'
+        with:
+          name: gki-android13-5.15-kernel
+          path: ${{ runner.temp }}/qemu-kernel/*
+          if-no-files-found: warn
+          compression-level: 0
+
       - name: Checkout module
         uses: actions/checkout@v4
 
