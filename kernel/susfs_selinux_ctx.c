@@ -62,6 +62,7 @@ static size_t off_tsec_sid;		/* task_security_struct.sid */
 static size_t off_lbs_superblock;	/* SELinux slot inside sb->s_security */
 static size_t off_sbsec_flags, off_sbsec_sid;
 static size_t off_isec_sclass, off_isec_init, off_isec_lock;
+static size_t off_pclasses, off_nprim;
 static void *pfn_inode_owner_or_capable;
 static void *pfn_security_validate_transition;
 static void *pfn_capable;
@@ -175,6 +176,14 @@ static int susfs_selinux_ctx_resolve(void)
 					       "sid", &off_sbsec_sid)) {
 		SUSFS_LOGI("selinux_ctx: no superblock_security_struct.sid offset\n");
 		rc = -EINVAL;
+	}
+	if (!rc) {
+		if (susfs_btf_member_offset_any("policydb", "p_classes",
+						&off_pclasses))
+			off_pclasses = 0;
+		if (susfs_btf_member_offset_any("symtab", "nprim",
+						&off_nprim))
+			off_nprim = 0;
 	}
 	if (!rc) {
 		/* Android 5.15 allocates inode->i_security and cred->security as
@@ -531,6 +540,7 @@ int __nocfi susfs_selinux_ctx_check_inode_setxattr(const void *mnt,
 	struct inode *inode;
 	void *isec, *sbsec;
 	u32 sid, newsid;
+	u32 nclasses = 0;
 	u16 sclass;
 	int rc;
 
@@ -561,9 +571,21 @@ int __nocfi susfs_selinux_ctx_check_inode_setxattr(const void *mnt,
 	isec = (char *)inode->i_security + off_isec_base;
 	sid = susfs_selinux_cred_sid(current_cred());
 	sclass = READ_ONCE(*(u16 *)((char *)isec + off_isec_sclass));
+	if (off_pclasses && off_nprim) {
+		void *policy = READ_ONCE(*(void **)(selinux_state_addr +
+						    off_state_policy));
+		if (policy) {
+			nclasses = READ_ONCE(*(u32 *)((char *)policy +
+					off_policy_policydb + off_pclasses +
+					off_nprim));
+			if (nclasses < 8 || nclasses > 256)
+				nclasses = 0;
+		}
+	}
 	if (off_isec_sclass > 0x1000 || off_sbsec_flags > 0x1000 ||
 	    off_sbsec_sid > 0x1000 || off_lbs_superblock > 0x1000 ||
-	    off_isec_lock > 0x1000 || !sclass || sclass > 256 ||
+	    off_isec_lock > 0x1000 || !sclass ||
+	    (nclasses ? sclass > nclasses : sclass > 256) ||
 	    !sid || sid > 0x100000 ||
 	    READ_ONCE(*(u32 *)((char *)isec + off_isec_sid)) > 0x100000 ||
 	    READ_ONCE(*(u32 *)((char *)sbsec + off_sbsec_sid)) > 0x100000) {
