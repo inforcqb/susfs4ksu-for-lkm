@@ -310,11 +310,32 @@ static int susfs_q_patch(void *slot, void *fn)
 			      KSU_PATCH_TEXT_FLUSH_DCACHE);
 }
 
-/* write_op[]/file_operations entries are function pointers into .rodata.  On a
- * CFI kernel the table holds the jump-table spelling (<fn>.cfi_jt), not the
- * plain symbol, so the check accepts any address kallsyms has for the name -
- * the same tolerance lsm_hook.c uses.  A name that resolves to none of them is
- * a layout change, and the slot is left alone. */
+/* The slot has to hold the function we think it does before it is rewritten.
+ *
+ * On a CFI/BTI kernel the tables do not store the function itself: each entry
+ * is a landing pad ("bti c; b <fn>", 8 bytes, one per target), which is what
+ * the two /sys/fs/selinux write slots hold on 5.15.180.  So accept the plain
+ * symbol, and accept a pad whose branch lands on it.  Anything else means the
+ * table moved and the slot stays untouched.
+ */
+static bool susfs_q_pad_branches_to(unsigned long pad, unsigned long fn)
+{
+	u32 insn[2] = { 0, 0 };
+	long imm;
+
+	if (!pad || pad & 3)
+		return false;
+	memcpy(insn, (void *)pad, sizeof(insn));
+	if (insn[0] != 0xd503245f)		/* bti c */
+		return false;
+	if ((insn[1] & 0xfc000000) != 0x14000000)	/* b */
+		return false;
+	imm = insn[1] & 0x03ffffff;
+	if (imm & 0x02000000)			/* sign-extend imm26 */
+		imm -= 0x04000000;
+	return pad + (unsigned long)(imm << 2) == fn;
+}
+
 static bool susfs_q_slot_matches(void *slot, const char *symbol)
 {
 	unsigned long addrs[8];
@@ -327,9 +348,12 @@ static bool susfs_q_slot_matches(void *slot, const char *symbol)
 			   symbol);
 		return true;
 	}
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n; i++) {
 		if (addrs[i] == actual)
 			return true;
+		if (susfs_q_pad_branches_to(actual, addrs[i]))
+			return true;
+	}
 	pr_warn("susfs_guard_lkm: selinux_query: %s slot holds %#lx, kallsyms has %#lx/%d\n",
 		symbol, actual, addrs[0], n);
 	return false;
