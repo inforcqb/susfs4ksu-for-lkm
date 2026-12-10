@@ -59,7 +59,7 @@ jobs:
     # `image` to the matrix entries changes the default job name and every PR stays BLOCKED.
     name: module (${{ matrix.variant }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       # Pinned by digest, not by the date tag: a tag is mutable, and for a project whose output is
@@ -107,26 +107,63 @@ jobs:
 
       # QEMU cannot -kernel a vmlinux ELF: it needs the raw arm64 Image, and the
       # System.map is what the QEMU bed uses to prove which symbols the module
-      # patched against /proc/kallsyms (dev/qinit/init.c).  The DDK tree ships a
-      # prepared vmlinux but not always an Image, so build one when it is absent.
+      # patched against /proc/kallsyms (dev/qinit/init.c).
+      #
+      # The DDK tree ships a prepared vmlinux but not always an Image, and a
+      # full arm64 Image build LTO-links all of vmlinux: on the 5.10/5.15 GKI
+      # trees that needs more memory than the 16 GB runner has and the linker
+      # gets OOM-killed (exit 137).  So:
+      #   1. reuse an existing Image;
+      #   2. otherwise objcopy the prepared vmlinux (this is exactly what
+      #      arch/arm64/boot/Makefile does) and validate the arm64 Image magic;
+      #   3. otherwise build with -j2 and an 8 GB swapfile.
       # Every variant gets its own artifact, named after the KMI it belongs to:
       # a .ko built for one KMI must only ever be booted on that KMI.
       - name: Export GKI ${{ matrix.variant }} kernel for QEMU
         run: |
           set -euxo pipefail
-          if [ ! -f "$KDIR/arch/arm64/boot/Image" ]; then
-            make -C "$KDIR" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 Image -j"$(nproc)"
+          OUT="$RUNNER_TEMP/qemu-kernel"
+          mkdir -p "$OUT"
+          ls -l "$KDIR/vmlinux" "$KDIR/System.map" "$KDIR/arch/arm64/boot/Image" 2>&1 || true
+
+          image=""
+          if [ -f "$KDIR/arch/arm64/boot/Image" ]; then
+            echo "using the Image already in $KDIR"
+            image="$KDIR/arch/arm64/boot/Image"
+          elif [ -f "$KDIR/vmlinux" ]; then
+            OBJCOPY=$(command -v llvm-objcopy || command -v aarch64-linux-gnu-objcopy || command -v objcopy || true)
+            if [ -n "$OBJCOPY" ]; then
+              echo "objcopy ($OBJCOPY) from the prepared vmlinux"
+              "$OBJCOPY" -O binary -S "$KDIR/vmlinux" "$OUT/Image" || true
+              magic=$(dd if="$OUT/Image" bs=1 skip=56 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)
+              echo "Image magic at 56: $magic (expect 41524d64)"
+              if [ -s "$OUT/Image" ] && [ "$magic" = "41524d64" ]; then
+                image="$OUT/Image"
+              else
+                echo "objcopy product is not a bootable arm64 Image; falling back to make"
+                rm -f "$OUT/Image"
+              fi
+            fi
           fi
-          test -f "$KDIR/arch/arm64/boot/Image"
+
+          if [ -z "$image" ]; then
+            # Older GKI LTO links are memory hungry; a swapfile plus -j2 keeps
+            # the runner from OOM-killing ld at the final vmlinux.o link.
+            if [ ! -e /swapfile ]; then
+              fallocate -l 8G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=8192
+              chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile || true
+            fi
+            free -h || true; swapon --show || true
+            make -C "$KDIR" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 Image -j2
+            image="$KDIR/arch/arm64/boot/Image"
+          fi
+
+          test -s "$image"
           test -f "$KDIR/System.map"
-          mkdir -p "$RUNNER_TEMP/qemu-kernel"
-          cp -v "$KDIR/arch/arm64/boot/Image" "$RUNNER_TEMP/qemu-kernel/Image"
-          cp -v "$KDIR/System.map" "$RUNNER_TEMP/qemu-kernel/System.map"
-          printf '%s\n' "${{ matrix.variant }}" > "$RUNNER_TEMP/qemu-kernel/KMI"
-          if [ -f "$KDIR/vmlinux" ]; then
-            readelf -h "$KDIR/vmlinux" | grep -E 'Machine|Type' || true
-          fi
-          ls -l "$RUNNER_TEMP/qemu-kernel"
+          cp -v "$image" "$OUT/Image"
+          cp -v "$KDIR/System.map" "$OUT/System.map"
+          printf '%s\n' "${{ matrix.variant }}" > "$OUT/KMI"
+          ls -l "$OUT"
       - uses: actions/upload-artifact@v6
         with:
           name: gki-${{ matrix.variant }}-kernel
