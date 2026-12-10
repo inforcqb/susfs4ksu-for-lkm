@@ -160,7 +160,9 @@ jobs:
 
           test -s "$image"
           test -f "$KDIR/System.map"
-          cp -v "$image" "$OUT/Image"
+          if [ "$image" != "$OUT/Image" ]; then
+            cp -v "$image" "$OUT/Image"
+          fi
           cp -v "$KDIR/System.map" "$OUT/System.map"
           printf '%s\n' "${{ matrix.variant }}" > "$OUT/KMI"
           ls -l "$OUT"
