@@ -21,6 +21,16 @@
       "phase": 7,
       "budget": 0
     },
+"kernel/susfs_layout_code.c": {
+      "layer": "P",
+      "phase": 15,
+      "budget": 0
+    },
+"kernel/susfs_layout_code.h": {
+      "layer": "P",
+      "phase": 7,
+      "budget": 0
+    },
     "kernel/fsnotify_lifetime.c": {
       "layer": "P",
       "phase": 15,

@@ -37,6 +37,7 @@
 
 #include "symbol_resolver.h"
 #include "btf_layout.h"
+#include "susfs_layout_code.h"
 
 /* Every static-call layout field is taken from the device BTF; a missing one refuses the
  * install.  The compile-time struct only describes the tree the module was built against:
@@ -192,6 +193,55 @@ static int ksu_lsm_read_ptr(const void *addr, void *out)
     return (int)copy_from_kernel_nofault(out, addr, sizeof(void *));
 }
 
+/* How many addresses kallsyms may have for one hook implementation. */
+#define KSU_LSM_TARGET_ADDRS    8
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
+/* Every address this kernel has for the function it registered for @hook: the ones the consumer
+ * named (->original, ->target_name) and the `selinux_<member>` spelling the LSM layer uses.
+ *
+ * Under LLVM CFI (< 6.1) a function-table slot holds the ".cfi_jt" stub rather than the body of
+ * the function, so the address ksu_resolve_symbol_for_functable_hook() answers for the name is
+ * added too - comparing with the exact kallsyms name alone is why the first no-BTF scan never
+ * matched on 5.10/5.15.  Nothing here is a layout assumption: these are names resolved on the
+ * running kernel. */
+static int ksu_lsm_hook_addrs(const struct ksu_lsm_hook *hook, unsigned long *addrs, int max)
+{
+    char want[64];
+    const char *names[2];
+    int n_names = 0, n = 0, i;
+
+    if (hook->original && n < max)
+        addrs[n++] = (unsigned long)hook->original;
+    if (hook->head_name) {
+        snprintf(want, sizeof(want), "selinux_%s", hook->head_name);
+        names[n_names++] = want;
+    }
+    if (hook->target_name)
+        names[n_names++] = hook->target_name;
+
+    for (i = 0; i < n_names; i++) {
+        void *fn;
+        int j, dup;
+
+        n += ksu_find_symbol_all(names[i], addrs + n, max - n);
+        fn = ksu_resolve_symbol_for_functable_hook(names[i]);
+        if (!fn || n >= max)
+            continue;
+        for (dup = 0, j = 0; j < n; j++) {
+            if (addrs[j] == (unsigned long)fn) {
+                dup = 1;
+                break;
+            }
+        }
+        if (!dup)
+            addrs[n++] = (unsigned long)fn;
+    }
+
+    return n;
+}
+#endif /* < 6.12 - the scan and the verify below are the pre-6.12 code path */
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
 /* ---- insertion into a hook list (hook->insert) -------------------------------
  * SELinux's node lives in selinux_hooks[] __lsm_ro_after_init, hence ksu_patch_text()
@@ -292,6 +342,149 @@ static void *ksu_lsm_entry_next(const void *head, const void *entry)
             return v;
     }
     return NULL;
+}
+
+/* The address of the word inside @entry that holds one of @addrs, or NULL.  Same reason as
+ * ksu_lsm_entry_slot(): the slot is found by value, never by offsetof. */
+static void **ksu_lsm_entry_slot_any(const void *entry, const unsigned long *addrs, int n)
+{
+    const void *const *word = entry;
+    int i, j;
+
+    for (i = 0; i < KSU_LSM_ENTRY_WORDS; i++) {
+        void *v = NULL;
+
+        if (ksu_lsm_read_ptr(word + i, &v))
+            return NULL;
+        for (j = 0; j < n; j++) {
+            if (v == (void *)addrs[j])
+                return (void **)(word + i);
+        }
+    }
+    return NULL;
+}
+
+/* Prove a layout read out of the dispatcher's own instructions against the running kernel
+ * before any offset from it is used: the head it names must hold a list whose first entry points
+ * back at it, and the word at @hook_off must be an address this kernel has for the hook's
+ * implementation.  A pattern that matched something else therefore closes the layer instead of
+ * writing through a wrong offset.  Nothing in here comes from the tree the module was built
+ * against. */
+static int ksu_lsm_layout_verify(struct ksu_lsm_hook *hook, size_t head_off, size_t hook_off)
+{
+    unsigned long heads = find_kernel_symbol_exact("security_hook_heads");
+    unsigned long addrs[KSU_LSM_TARGET_ADDRS];
+    struct hlist_head *head;
+    void *first = NULL, *fn = NULL;
+    int n_addrs, i;
+
+    if (!heads)
+        return -ENOENT;
+    head = (struct hlist_head *)(heads + head_off);
+    if (ksu_lsm_read_ptr(&head->first, &first) || !first ||
+        !ksu_lsm_kptr_plausible(first) || !ksu_lsm_entry_belongs(head, first)) {
+        pr_err("lsm_hook: %s: the derived head (offset %#zx) holds no list that names it back - refusing\n",
+                hook->head_name, head_off);
+        return -EINVAL;
+    }
+    if (ksu_lsm_read_ptr((const char *)first + hook_off, &fn) || !fn ||
+        !ksu_lsm_kptr_plausible(fn)) {
+        pr_err("lsm_hook: %s: no function word at the derived offset %#zx - refusing\n",
+                hook->head_name, hook_off);
+        return -EINVAL;
+    }
+
+    n_addrs = ksu_lsm_hook_addrs(hook, addrs, (int)ARRAY_SIZE(addrs));
+    if (n_addrs) {
+        for (i = 0; i < n_addrs; i++) {
+            if (fn == (void *)addrs[i])
+                return 0;
+        }
+        pr_err("lsm_hook: %s: the derived hook word %px is not one of the %d address(es) this kernel has for its implementation - refusing\n",
+                hook->head_name, fn, n_addrs);
+        return -EINVAL;
+    }
+
+    /* No name to compare against: the word still has to be the hook's own function, which
+     * kallsyms can say by name. */
+    {
+        char buf[128];
+        char want[64];
+        char *mod = NULL;
+        int len;
+
+        snprintf(want, sizeof(want), "selinux_%s", hook->head_name);
+        len = ksu_symbol_name_of((unsigned long)fn, buf, &mod);
+        if (len > 0 && !mod && (!strncmp(buf, want, strlen(want)) ||
+                                strstr(buf, hook->head_name)))
+            return 0;
+        pr_err("lsm_hook: %s: the derived hook word %px is not this hook's implementation (%s) - refusing\n",
+                hook->head_name, fn, len > 0 ? buf : "no symbol");
+        return -EINVAL;
+    }
+}
+
+/* No BTF: find the list head and the hook word by the function the kernel itself registered.
+ * A word only counts as the hook when it is one of the addresses kallsyms has for the
+ * implementation (the ".cfi_jt" stub under LLVM CFI), and an entry is only read or walked when
+ * it names its own list head back - so a wrong size or offset costs a return value, not a
+ * fault.  Both values are then runtime facts of this device. */
+static int ksu_lsm_scan_layout(struct ksu_lsm_hook *hook)
+{
+    unsigned long heads = find_kernel_symbol_exact("security_hook_heads");
+    unsigned long addrs[KSU_LSM_TARGET_ADDRS];
+    int n_addrs, miss_run;
+    size_t off;
+
+    if (!heads)
+        return -ENOENT;
+    n_addrs = ksu_lsm_hook_addrs(hook, addrs, (int)ARRAY_SIZE(addrs));
+    if (!n_addrs) {
+        pr_warn("lsm_hook: %s: kallsyms has no address for its implementation, so no list can be identified\n",
+                hook->head_name);
+        return -ENOENT;
+    }
+
+    /* < 6.12: the hlist_node is the first member of struct security_hook_list, so the entry
+     * starts at the node. */
+    ksu_lsm_layout.hl_list = 0;
+
+    for (off = 0, miss_run = 0; miss_run < KSU_LSM_EMPTY_RUN_STOP;
+         off += sizeof(struct hlist_head)) {
+        struct hlist_head *head = (struct hlist_head *)(heads + off);
+        void *first = NULL;
+        struct security_hook_list *e;
+        int seen = 0;
+
+        if (ksu_lsm_read_ptr(&head->first, &first) || !first ||
+            !ksu_lsm_kptr_plausible(first) || !ksu_lsm_entry_belongs(head, first)) {
+            miss_run++;
+            continue;
+        }
+        miss_run = 0;
+        for (e = ksu_lsm_hl_of(first);
+             e && seen < KSU_LSM_HEAD_SCAN_ENTRIES; seen++) {
+            void **slot;
+            void *next;
+
+            if (!ksu_lsm_kptr_plausible(e) || !ksu_lsm_entry_belongs(head, e))
+                break;			/* not this list's entry: stop, do not follow */
+            slot = ksu_lsm_entry_slot_any(e, addrs, n_addrs);
+            if (slot) {
+                hook->head_offset = off;
+                hook->hook_offset = (size_t)((char *)slot - (char *)e);
+                pr_warn("lsm_hook: %s: no BTF - head at %#zx, hook word at %zu found by scan (%d address(es))\n",
+                        hook->head_name, off, hook->hook_offset, n_addrs);
+                return 0;
+            }
+            next = ksu_lsm_entry_next(head, e);
+            if (!next)
+                break;
+            e = ksu_lsm_hl_of(next);
+        }
+    }
+
+    return -EOPNOTSUPP;
 }
 
 /* Find the list head for @hook by IDENTITY instead of by the build-time offset: the offset is
@@ -559,6 +752,16 @@ static int ksu_lsm_hook_remove_head(struct ksu_lsm_hook *hook)
     hook->entry = NULL;
     SUSFS_LOGI("lsm_hook: removed %s node from its list\n", hook->head_name ?: "unknown");
     return 0;
+}
+#else /* >= 6.12 */
+/* From 6.12 on an LSM hook is reached through a static call and the entry through
+ * lsm_static_call.hl, so there is no security_hook_list list to scan here: the scan above
+ * exists for the pre-6.12 shape, and the >= 6.12 layout comes from BTF. */
+static int ksu_lsm_scan_layout(struct ksu_lsm_hook *hook)
+{
+    pr_warn("lsm_hook: %s: no BTF describes its hook list, and this kernel reaches hooks through a static call, so there is no list to scan\n",
+            hook->head_name ?: "unknown");
+    return -EOPNOTSUPP;
 }
 #endif /* < 6.12 */
 
@@ -922,104 +1125,70 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
 #endif
 
 /*
- * Fill in the layout fields from the device's own BTF.  The module is built against one
- * tree's headers, but the kernel it loads into may lay the same structures out differently
- * (MAX_LSM_COUNT follows the kernel's SECURITY_* set).  There is no compile-time fallback:
- * if the device's BTF does not describe the members, the install is refused, because a
- * guessed offset is exactly what made r7's 6.12 build walk past static_calls_table.
+ * Fill in the layout fields - in this order, and refusing when none of them answers:
+ *
+ *   1. the device's own BTF, when it describes the members;
+ *   2. the kernel's own instructions (susfs_code_hook_layout()), proven against the running
+ *      kernel before any offset is used.  No BTF is not an environment fault to be worked
+ *      around: android12-5.10 ships without vmlinux BTF, so the layout has to come from
+ *      somewhere that describes THIS kernel;
+ *   3. a scan of security_hook_heads for the function the kernel registered for the hook.
+ *
+ * The module was built against one tree's headers, and a kernel it loads into may lay the same
+ * structures out differently (MAX_LSM_COUNT follows the kernel's SECURITY_* set).  So there is
+ * no compile-time fallback anywhere in here: a guessed offset is exactly what made r7's 6.12
+ * build walk past static_calls_table, and a refused install is the safe answer.
  */
-/* No BTF (an Android 12/5.10 device with no vmlinux BTF): the head is found by the
- * function its list carries and the hook word by trying the pointer-sized slots of that
- * list's first entry and checking which one names a function of this hook.  Both are
- * runtime facts of this device, which is the whole point - a compile-time offsetof() was
- * what walked r7's 6.12 build past static_calls_table. */
-/* Walk every hlist_head in security_hook_heads and answer the first one whose list
- * carries @target at @hook_off (the same shape HooKern's hk_lsm_scan_head uses; every
- * read goes through copy_from_kernel_nofault, so a wrong guess costs a return value). */
-static unsigned long ksu_lsm_scan_head(unsigned long heads, void *target, size_t hook_off)
-{
-    size_t i;
-
-    for (i = 0; i < 256; i++) {
-        unsigned long head = heads + i * sizeof(struct hlist_head);
-        unsigned long node;
-
-        if (copy_from_kernel_nofault(&node, (void *)head, sizeof(node)))
-            return 0;
-        while (node) {
-            struct hlist_node next;
-            void *fn;
-
-            if (copy_from_kernel_nofault(&next, (void *)node, sizeof(next)) ||
-                copy_from_kernel_nofault(&fn, (char *)node + hook_off, sizeof(fn)))
-                break;
-            if (fn == target)
-                return head;
-            node = (unsigned long)next.next;
-        }
-    }
-    return 0;
-}
-
-static int ksu_lsm_scan_layout(struct ksu_lsm_hook *hook)
-{
-    unsigned long heads = find_kernel_symbol_exact("security_hook_heads");
-    void *target;
-    size_t off;
-
-    if (!heads)
-        return -ENOENT;
-    target = hook->original;
-    if (!target && hook->target_name)
-        target = (void *)find_kernel_symbol_exact(hook->target_name);
-    if (!target)
-        return -ENOENT;
-    for (off = 0; off < 64; off += sizeof(void *)) {
-        unsigned long head;
-        size_t i;
-
-        for (i = 0; i < 256; i++) {
-            head = heads + i * sizeof(struct hlist_head);
-            if (ksu_lsm_scan_head(head, target, off)) {
-                hook->head_offset = head - heads;
-                hook->hook_offset = off;
-                ksu_lsm_layout.hl_list = 0;	/* the entry's first word on every kernel */
-                pr_warn("lsm_hook: %s: no BTF - head at %#lx, hook word at %zu found by scan\n",
-                        hook->head_name, (unsigned long)hook->head_offset, off);
-                return 0;
-            }
-        }
-    }
-    return -EOPNOTSUPP;
-}
-
 static int ksu_lsm_probe_layout(struct ksu_lsm_hook *hook)
 {
     size_t off;
 
     if (!hook || !hook->head_name)
         return -EINVAL;
-    if (susfs_btf_layout_init() ||
-        susfs_btf_member_offset_any(KSU_LSM_HOOK_HEADS_TYPE_NAME,
-                                    hook->head_name, &off)) {
-        pr_warn("lsm_hook: %s: %s has no member %s in this device's BTF - scanning\n",
-                hook->head_name, KSU_LSM_HOOK_HEADS_TYPE_NAME, hook->head_name);
-        return ksu_lsm_scan_layout(hook);
+
+    /* 1. BTF. */
+    if (!susfs_btf_layout_init() &&
+        !susfs_btf_member_offset_any(KSU_LSM_HOOK_HEADS_TYPE_NAME,
+                                     hook->head_name, &off)) {
+        hook->head_offset = off;
+        if (!susfs_btf_member_offset_any("security_hook_list", "hook", &off)) {
+            hook->hook_offset = off;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+            /* struct security_hook_list has no hlist_node from 6.12 on: the entry is reached
+             * through lsm_static_call.hl, so there is no list offset to look up. */
+            ksu_lsm_layout.hl_list = 0;
+            return 0;
+#else
+            if (!susfs_btf_member_offset_any("security_hook_list", "list", &off)) {
+                ksu_lsm_layout.hl_list = off;
+                return 0;
+            }
+#endif
+        }
     }
-    hook->head_offset = off;
-    if (susfs_btf_member_offset_any("security_hook_list", "hook", &off)) {
-        pr_warn("lsm_hook: %s: struct security_hook_list has no member hook in this device's BTF - scanning\n",
-                hook->head_name);
-        return ksu_lsm_scan_layout(hook);
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
+    /* 2. The dispatcher's instructions.  From 6.12 on the hook is reached through a static
+     * call, so there is no list pattern in its dispatcher to read there. */
+    {
+        struct susfs_code_hook_layout code;
+
+        if (!susfs_code_hook_layout(hook->head_name, &code) &&
+            !ksu_lsm_layout_verify(hook, code.head_off, code.hook_off)) {
+            hook->head_offset = code.head_off;
+            hook->hook_offset = code.hook_off;
+            ksu_lsm_layout.hl_list = code.list_off;
+            SUSFS_LOGI("lsm_hook: %s: layout from its dispatcher - head %#zx, hook %#zx, list %#zx\n",
+                    hook->head_name, code.head_off, code.hook_off, code.list_off);
+            return 0;
+        }
     }
-    hook->hook_offset = off;
-    if (susfs_btf_member_offset_any("security_hook_list", "list", &off)) {
-        pr_warn("lsm_hook: %s: struct security_hook_list has no member list in this device's BTF - scanning\n",
-                hook->head_name);
-        return ksu_lsm_scan_layout(hook);
-    }
-    ksu_lsm_layout.hl_list = off;
-    return 0;
+#endif
+
+    /* 3. Last resort: identify the list by the function its entries hold. */
+    pr_warn("lsm_hook: %s: %s does not describe its hook list - scanning\n",
+            hook->head_name, KSU_LSM_HOOK_HEADS_TYPE_NAME);
+    return ksu_lsm_scan_layout(hook);
 }
 
 int ksu_lsm_hook(struct ksu_lsm_hook *hook)
