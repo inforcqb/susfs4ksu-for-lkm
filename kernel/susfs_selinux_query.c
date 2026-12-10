@@ -350,7 +350,7 @@ static bool susfs_q_pad_branches_to(unsigned long pad, unsigned long fn)
  * carry it) without having to know who hooked it first. */
 static bool susfs_q_name_has(unsigned long addr, const char *tail)
 {
-	char buf[KSYM_SYMBOL_LEN];
+	char buf[128];
 	char *mod = NULL;
 	int len;
 
