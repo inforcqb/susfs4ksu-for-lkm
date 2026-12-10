@@ -59,7 +59,7 @@ jobs:
     # `image` to the matrix entries changes the default job name and every PR stays BLOCKED.
     name: module (${{ matrix.variant }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       # Pinned by digest, not by the date tag: a tag is mutable, and for a project whose output is
@@ -104,6 +104,35 @@ jobs:
               break
             fi
           done
+
+      # QEMU cannot -kernel a vmlinux ELF: it needs the raw arm64 Image, and the
+      # System.map is what the QEMU bed uses to prove which symbols the module
+      # patched against /proc/kallsyms (dev/qinit/init.c).  The DDK tree ships a
+      # prepared vmlinux but not always an Image, so build one when it is absent.
+      # Every variant gets its own artifact, named after the KMI it belongs to:
+      # a .ko built for one KMI must only ever be booted on that KMI.
+      - name: Export GKI ${{ matrix.variant }} kernel for QEMU
+        run: |
+          set -euxo pipefail
+          if [ ! -f "$KDIR/arch/arm64/boot/Image" ]; then
+            make -C "$KDIR" ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 Image -j"$(nproc)"
+          fi
+          test -f "$KDIR/arch/arm64/boot/Image"
+          test -f "$KDIR/System.map"
+          mkdir -p "$RUNNER_TEMP/qemu-kernel"
+          cp -v "$KDIR/arch/arm64/boot/Image" "$RUNNER_TEMP/qemu-kernel/Image"
+          cp -v "$KDIR/System.map" "$RUNNER_TEMP/qemu-kernel/System.map"
+          printf '%s\n' "${{ matrix.variant }}" > "$RUNNER_TEMP/qemu-kernel/KMI"
+          if [ -f "$KDIR/vmlinux" ]; then
+            readelf -h "$KDIR/vmlinux" | grep -E 'Machine|Type' || true
+          fi
+          ls -l "$RUNNER_TEMP/qemu-kernel"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: gki-${{ matrix.variant }}-kernel
+          path: ${{ runner.temp }}/qemu-kernel/*
+          if-no-files-found: error
+          compression-level: 0
 
       - name: Checkout module
         uses: actions/checkout@v4
