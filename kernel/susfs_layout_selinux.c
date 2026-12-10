@@ -95,7 +95,7 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 
 	if (!fn || !s2c)
 		return -ENOENT;
-	if (copy_code(fn, ins, sizeof(ins)))
+	if (copy_code(fn, ins, SELINUX_CODE_INSNS * sizeof(*ins)))
 		return -EFAULT;
 
 	for (n = 0; n < SELINUX_CODE_INSNS; n++) {
@@ -166,7 +166,7 @@ static int selinux_derive_context(struct susfs_selinux_code_layout *out)
 
 	if (!fn)
 		return -ENOENT;
-	if (copy_code(fn, ins, sizeof(ins)))
+	if (copy_code(fn, ins, SELINUX_CODE_INSNS * sizeof(*ins)))
 		return -EFAULT;
 
 	/* ctx arrives in x3, and the compiler keeps using x3 for the zeroing stores
