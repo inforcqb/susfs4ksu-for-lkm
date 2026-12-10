@@ -156,8 +156,10 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 		}
 	}
 
-	SUSFS_LOGI("selinux_layout: core=%px words %08x %08x %08x %08x\n",
-		   (void *)fn, ins[0], ins[1], ins[2], ins[3]);
+	SUSFS_LOGI("selinux_layout: core=%px words %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+		   (void *)fn, ins[120], ins[121], ins[122], ins[123], ins[124],
+		   ins[125], ins[126], ins[127], ins[128], ins[129], ins[130],
+		   ins[131]);
 	return -ENOENT;
 }
 
