@@ -80,6 +80,8 @@ static void *pfn_security_bounded_transition;
 static bool selinux_ctx_test;
 module_param_named(selinux_ctx_test, selinux_ctx_test, bool, 0644);
 
+static bool logged_offsets;
+
 int susfs_selinux_ctx_resolve(void)
 {
 	int rc = 0;
@@ -260,7 +262,10 @@ int susfs_selinux_ctx_resolve(void)
 		SUSFS_LOGI("selinux_ctx: no task_security_struct.sid offset\n");
 		rc = -EINVAL;
 	}
-	if (!rc)
+	/* Once per load: the query layer resolves on every app write, and this
+	 * line would otherwise be the loudest thing in dmesg. */
+	if (!rc && !logged_offsets) {
+		logged_offsets = true;
 		SUSFS_LOGI("selinux_ctx: offsets state.policy=%zu po.sidtab=%zu "
 			   "po.policydb=%zu ctx.len=%zu ctx.str=%zu size=%zu "
 			   "isec.base=%zu isec.sid=%zu isec.sclass=%zu "
@@ -273,6 +278,7 @@ int susfs_selinux_ctx_resolve(void)
 			   off_isec_lock, off_cred_security, off_cred_base,
 			   off_tsec_sid, off_sbsec_flags, off_sbsec_sid,
 			   off_lbs_superblock);
+	}
 	return rc;
 }
 
