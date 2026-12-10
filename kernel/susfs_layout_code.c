@@ -85,7 +85,8 @@ int susfs_code_hook_layout(const char *hook_name,
 {
 	char sym[64];
 	unsigned long fn, heads;
-	s64 reg_base[SUSFS_CODE_MAX_REGS];	/* security_hook_heads + add */
+	bool reg_ok[SUSFS_CODE_MAX_REGS];	/* still exactly heads + add? */
+	s64 reg_base[SUSFS_CODE_MAX_REGS];	/* ... then this is the offset */
 	s64 hook_off = -1, head_off = -1;
 	u32 insns[SUSFS_CODE_INSNS];
 	int n, i;
@@ -102,8 +103,10 @@ int susfs_code_hook_layout(const char *hook_name,
 	if (copy_from_kernel_nofault(insns, (void *)fn, sizeof(insns)))
 		return -EFAULT;
 
-	for (i = 0; i < SUSFS_CODE_MAX_REGS; i++)
-		reg_base[i] = -1;
+	for (i = 0; i < SUSFS_CODE_MAX_REGS; i++) {
+		reg_ok[i] = false;
+		reg_base[i] = 0;
+	}
 
 	for (n = 0; n < SUSFS_CODE_INSNS; n++) {
 		u32 in = insns[n];
@@ -120,8 +123,8 @@ int susfs_code_hook_layout(const char *hook_name,
 			 * lands on the right member.  Any other page clears
 			 * the register. */
 			rd = insn_rd(in);
-			reg_base[rd] = (target == (heads & ~0xfffUL)) ?
-				       (s64)page - (s64)heads : -1;
+			reg_ok[rd] = (target == (heads & ~0xfffUL));
+			reg_base[rd] = (s64)page - (s64)heads;
 			continue;
 		}
 
@@ -129,19 +132,24 @@ int susfs_code_hook_layout(const char *hook_name,
 		rn = insn_rn(in);
 		rt = insn_rd(in);
 
-		if (insn_is_add64(in) && reg_base[rn] >= 0) {
+		if (insn_is_add64(in) && reg_ok[rn]) {
 			reg_base[rd] = reg_base[rn] + insn_imm12(in);
+			reg_ok[rd] = true;
 			continue;
 		}
 
 		if (insn_is_ldr64(in)) {
-			if (reg_base[rn] >= 0) {
+			if (reg_ok[rn]) {
 				/* The list head - the only load taken off
 				 * security_hook_heads itself.  The register now
 				 * holds a node address, not the head. */
-				if (head_off < 0)
-					head_off = reg_base[rn] +
+				if (head_off < 0) {
+					s64 cand = reg_base[rn] +
 						   (s64)insn_imm12(in) * 8;
+
+					if (cand >= 0 && cand <= 0x1000)
+						head_off = cand;
+				}
 			} else if (hook_off < 0 && insn_imm12(in) &&
 				   n + 2 < SUSFS_CODE_INSNS) {
 				/* The hook word: a load that is called.  A
@@ -153,12 +161,12 @@ int susfs_code_hook_layout(const char *hook_name,
 				     insn_rn(insns[n + 2]) == rt))
 					hook_off = (s64)insn_imm12(in) * 8;
 			}
-			reg_base[rt] = -1;
+			reg_ok[rt] = false;
 			continue;
 		}
 
 		if (insn_writes_rd(in, &rd))
-			reg_base[rd] = -1;
+			reg_ok[rd] = false;
 	}
 
 	if (head_off < 0 || hook_off < 0) {

@@ -206,7 +206,10 @@ int susfs_btf_struct_size(const char *name, size_t *size)
         const struct btf_type *t = susfs_btf_type(id);
         if (!susfs_btf_named(t, name, BTF_KIND_STRUCT))
             continue;
-        if (!t->size || t->size > 4096 || (found && actual != t->size))
+        /* 4096 was too small for real tables: lsm_static_calls_table is 40320 bytes on
+         * 6.12 and 41120 on 6.18 (one lsm_static_call per hook slot), and the old bound
+         * turned that into -EINVAL, so the >= 6.12 static-call probe refused every KMI. */
+        if (!t->size || t->size > 1024 * 1024 || (found && actual != t->size))
             return -EINVAL;
         actual = t->size;
         found = true;
