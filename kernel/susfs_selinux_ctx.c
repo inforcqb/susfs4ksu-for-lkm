@@ -46,7 +46,12 @@
 #define SUSFS_FILE__RELABELFROM		0x00000080
 #define SUSFS_FILE__RELABELTO		0x00000100
 #define SUSFS_FILESYSTEM__ASSOCIATE	0x00000040
-#define SUSFS_SBLABEL_MNT		0x00000001
+/* security/selinux/include/security.h: SBLABEL_MNT is 0x10 on every kernel in
+ * the matrix (checked in v5.10, v5.15, v6.1), and the running 5.15.180 kernel
+ * tests exactly that bit: selinux_inode_setxattr does
+ * "ldrh w8, [sbsec, #14]; tbz w8, #4, -> -EOPNOTSUPP".  A guest reading 0x1
+ * there refuses every relabel on a tmpfs that the kernel itself allows. */
+#define SUSFS_SBLABEL_MNT		0x00000010
 #define SUSFS_LABEL_INITIALIZED		1
 #define SUSFS_CAP_MAC_ADMIN		33
 
