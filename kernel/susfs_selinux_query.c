@@ -333,7 +333,8 @@ static bool susfs_q_pad_branches_to(unsigned long pad, unsigned long fn)
 	imm = insn[1] & 0x03ffffff;
 	if (imm & 0x02000000)			/* sign-extend imm26 */
 		imm -= 0x04000000;
-	return pad + (unsigned long)(imm << 2) == fn;
+	/* "b" branches relative to its own address, i.e. pad + 4. */
+	return pad + 4 + (unsigned long)(imm << 2) == fn;
 }
 
 static bool susfs_q_slot_matches(void *slot, const char *symbol)
