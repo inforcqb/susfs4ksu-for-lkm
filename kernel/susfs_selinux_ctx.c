@@ -414,6 +414,10 @@ static u32 susfs_selinux_cred_sid(const struct cred *cred)
 	if (!tsec)
 		return 0;
 	tsec = (char *)tsec + off_cred_base;
+	/* task_security_struct.sid is a u32; a blob base that cannot carry a
+	 * 4-byte load must not be dereferenced. */
+	if (!IS_ALIGNED((unsigned long)tsec + off_tsec_sid, 4))
+		return 0;
 	return READ_ONCE(*(u32 *)((char *)tsec + off_tsec_sid));
 }
 
@@ -563,12 +567,24 @@ int __nocfi susfs_selinux_ctx_check_inode_setxattr(const void *mnt,
 	if (!inode->i_sb->s_security)
 		return -EINVAL;
 	sbsec = (char *)inode->i_sb->s_security + off_lbs_superblock;
-	if (!(READ_ONCE(*(u32 *)((char *)sbsec + off_sbsec_flags)) &
+	/* superblock_security_struct.flags is a u16 behind the three u32 sids
+	 * (offset 14 with the lock following), so it has to be loaded 16 bits at
+	 * a time.  A u32 load asks the CPU for a 4-byte access at a 2-byte
+	 * aligned address and takes an alignment fault - that is the PJA110
+	 * setxattr panic (check_inode_setxattr+0x118, FSC=0x21), not a bad
+	 * offset.  Keep the load 16 bits wide and reject a base that cannot
+	 * carry one. */
+	if (!IS_ALIGNED((unsigned long)sbsec, 4) || (off_sbsec_flags & 1))
+		return -EINVAL;
+	if (!(READ_ONCE(*(u16 *)((char *)sbsec + off_sbsec_flags)) &
 	      SUSFS_SBLABEL_MNT))
 		return -EOPNOTSUPP;
 	if (!susfs_selinux_owner_or_capable(mnt, inode))
 		return -EPERM;
 	isec = (char *)inode->i_security + off_isec_base;
+	/* isec.sid/sclass are loaded as u32/u16 below. */
+	if (!IS_ALIGNED((unsigned long)isec, 4))
+		return -EINVAL;
 	sid = susfs_selinux_cred_sid(current_cred());
 	sclass = READ_ONCE(*(u16 *)((char *)isec + off_isec_sclass));
 	if (off_pclasses && off_nprim) {
@@ -650,6 +666,10 @@ int __nocfi susfs_selinux_ctx_post_inode_setxattr(struct dentry *dentry,
 	    off_isec_init > 0x1000 || off_isec_lock > 0x1000)
 		return -EINVAL;
 	isec = (char *)inode->i_security + off_isec_base;
+	/* The sid store below is a u32 and the lock is a spinlock_t, so the
+	 * blob base has to be 4-byte aligned like the check side. */
+	if (!IS_ALIGNED((unsigned long)isec, 4))
+		return -EINVAL;
 	spin_lock((spinlock_t *)((char *)isec + off_isec_lock));
 	WRITE_ONCE(*(u32 *)((char *)isec + off_isec_sid), newsid);
 	WRITE_ONCE(*(u8 *)((char *)isec + off_isec_init),
