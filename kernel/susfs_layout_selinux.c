@@ -71,6 +71,12 @@ static u32 insn_imm12(u32 i) { return (i >> 10) & 0xfff; }
 static u32 insn_post_imm(u32 i) { return (i >> 12) & 0x1ff; }
 static u32 insn_stp_off(u32 i) { return ((i >> 15) & 0x7f) * 8; }
 
+/* One buffer per function, file scope: the kernel's stack limit is 2 KB and a
+ * window here is 2.5 KB.  A concurrent fill writes the same bytes from the same
+ * function, so two callers cannot observe different content. */
+static u32 selinux_ins_policy[SELINUX_CODE_INSNS];
+static u32 selinux_ins_context[SELINUX_CODE_INSNS];
+
 static int copy_code(unsigned long addr, u32 *out, size_t bytes)
 {
 	memset(out, 0, bytes);
@@ -84,7 +90,7 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 {
 	unsigned long fn = find_kernel_symbol_exact_any("security_context_to_sid_core");
 	unsigned long s2c = find_kernel_symbol_exact_any("string_to_context_struct");
-	u32 ins[SELINUX_CODE_INSNS];
+	u32 *ins = selinux_ins_policy;
 	int n, i;
 
 	if (!fn || !s2c)
@@ -152,7 +158,7 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 static int selinux_derive_context(struct susfs_selinux_code_layout *out)
 {
 	unsigned long fn = find_kernel_symbol_exact_any("string_to_context_struct");
-	u32 ins[SELINUX_CODE_INSNS];
+	u32 *ins = selinux_ins_context;
 	bool alias[32];
 	size_t size = 0, str_off = 0, len_off = 0;
 	bool progress;
