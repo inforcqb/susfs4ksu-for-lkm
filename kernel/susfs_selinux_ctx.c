@@ -56,7 +56,7 @@
 #define SUSFS_CAP_MAC_ADMIN		33
 
 /* struct context { u32 user, role, type, len; struct mls_range range; char *str; } */
-static size_t off_ctx_len, off_ctx_str, ctx_size;
+static size_t off_ctx_len, off_ctx_str, off_ctx_type, ctx_size;
 static size_t off_state_policy, off_policy_sidtab, off_policy_policydb;
 /* The sid-bearing fields the entry layer updates, all from BTF as well. */
 static size_t off_isec_sid;		/* inode_security_struct.sid */
@@ -74,13 +74,15 @@ static void *pfn_capable;
 static unsigned long selinux_state_addr;
 static void *pfn_string_to_context_struct;
 static void *pfn_sidtab_context_to_sid;
+/* sid -> context lookup, needed by the query layer to compare types. */
+static void *pfn_sidtab_search;
 static void *pfn_avc_has_perm;
 static void *pfn_security_bounded_transition;
 
 static bool selinux_ctx_test;
 module_param_named(selinux_ctx_test, selinux_ctx_test, bool, 0644);
 
-static int susfs_selinux_ctx_resolve(void)
+int susfs_selinux_ctx_resolve(void)
 {
 	int rc = 0;
 
@@ -94,6 +96,8 @@ static int susfs_selinux_ctx_resolve(void)
 			"sidtab_context_to_sid");
 	if (!pfn_avc_has_perm)
 		pfn_avc_has_perm = (void *)hk_resolve("avc_has_perm");
+	if (!pfn_sidtab_search)
+		pfn_sidtab_search = (void *)hk_resolve("sidtab_search");
 	if (!pfn_security_bounded_transition)
 		pfn_security_bounded_transition = (void *)hk_resolve(
 			"security_bounded_transition");
@@ -136,6 +140,12 @@ static int susfs_selinux_ctx_resolve(void)
 	if (!rc && susfs_btf_member_offset_any("selinux_policy", "policydb",
 						   &off_policy_policydb)) {
 		SUSFS_LOGI("selinux_ctx: no selinux_policy.policydb offset\n");
+		rc = -EINVAL;
+	}
+	if (!rc && susfs_btf_member_offset_any("context", "type",
+						   &off_ctx_type)) {
+		SUSFS_LOGI("selinux_ctx: no context.type offset
+");
 		rc = -EINVAL;
 	}
 	if (!rc && susfs_btf_member_offset_any("context", "len",
@@ -356,6 +366,51 @@ int __nocfi susfs_security_context_to_sid_force(const char *scontext, u32 len,
 	return susfs_security_context_to_sid(scontext, len, def_sid, sid, true);
 }
 
+/* Resolve a context against the real policy and report the sid plus the type
+ * value behind it.  The query layer keeps a table of type values (the same
+ * thing upstream's sus_type table holds) so the per-query answer is a compare,
+ * not another parse of the policy.  Non-force on purpose: a context the policy
+ * does not define must fail here, exactly as it fails for the caller. */
+int __nocfi noinline susfs_security_context_type(const char *scontext, u32 len,
+						 u32 *sid_out, u32 *type_out)
+{
+	typedef struct context *(*sidtab_search_fn)(void *sidtab, u32 sid);
+	struct context *ctx;
+	void *policy, *sidtab;
+	u32 sid = 0;
+	int rc;
+
+	if (!scontext || !len || (!sid_out && !type_out))
+		return -EINVAL;
+	if (susfs_selinux_ctx_resolve())
+		return -ENOENT;
+	if (!pfn_sidtab_search || !off_ctx_type)
+		return -ENOENT;
+
+	rc = susfs_security_context_to_sid(scontext, len, 0, &sid, false);
+	if (rc)
+		return rc;
+
+	rcu_read_lock();
+	policy = READ_ONCE(*(void **)(selinux_state_addr + off_state_policy));
+	if (!policy) {
+		rcu_read_unlock();
+		return -ENOENT;
+	}
+	sidtab = READ_ONCE(*(void **)((char *)policy + off_policy_sidtab));
+	ctx = ((sidtab_search_fn)pfn_sidtab_search)(sidtab, sid);
+	if (!ctx) {
+		rcu_read_unlock();
+		return -ENOENT;
+	}
+	if (type_out)
+		*type_out = READ_ONCE(*(u32 *)((char *)ctx + off_ctx_type));
+	if (sid_out)
+		*sid_out = sid;
+	rcu_read_unlock();
+	return 0;
+}
+
 static int selinux_ctx_probe_done;
 
 void susfs_selinux_ctx_probe(void)
@@ -424,6 +479,22 @@ static u32 susfs_selinux_cred_sid(const struct cred *cred)
 	if (!IS_ALIGNED((unsigned long)tsec + off_tsec_sid, 4))
 		return 0;
 	return READ_ONCE(*(u32 *)((char *)tsec + off_tsec_sid));
+}
+
+/* The selinuxfs query layer runs the same permission checks the in-kernel
+ * sel_write_* copies do, so it needs these three exported. */
+u32 susfs_selinux_current_sid(void)
+{
+	if (susfs_selinux_ctx_resolve())
+		return 0;
+	return susfs_selinux_cred_sid(current_cred());
+}
+
+int susfs_selinux_avc_perm(u32 ssid, u32 tsid, u16 tclass, u32 requested)
+{
+	if (susfs_selinux_ctx_resolve())
+		return -ENOENT;
+	return susfs_selinux_avc(ssid, tsid, tclass, requested);
 }
 
 static u32 susfs_selinux_ptrace_sid(void)

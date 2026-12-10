@@ -10,6 +10,19 @@
 
 struct dentry;
 
+/* The selinuxfs query layer runs the same policy/permission primitives, so the
+ * resolve and the two accessors the setxattr copy keeps private are exported
+ * here.  All three return 0/-errno when the layout is unavailable. */
+int susfs_selinux_ctx_resolve(void);
+u32 susfs_selinux_current_sid(void);
+int susfs_selinux_avc_perm(u32 ssid, u32 tsid, u16 tclass, u32 requested);
+
+/* Resolve @scontext against the real policy (non-force) and report its sid and
+ * the type value behind it.  The query layer fills its hidden table from this
+ * once and then only compares type values. */
+int susfs_security_context_type(const char *scontext, u32 len,
+				u32 *sid_out, u32 *type_out);
+
 /* 0 on success, -errno when the policy/struct layout is unavailable.  On
  * success *sid holds a sid the sidtab accepted for the context (an
  * uninterpreted one when the policy does not define it). */

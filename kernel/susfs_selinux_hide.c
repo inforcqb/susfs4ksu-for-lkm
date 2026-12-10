@@ -27,6 +27,7 @@
 #include "symbol_resolver.h"
 #include "susfs_selinux_ctx.h"
 #include "susfs_selinux_hide.h"
+#include "susfs_selinux_query.h"
 #include "susfs_log.h"
 
 
@@ -46,6 +47,19 @@ static bool susfs_selinux_hide_enabled(void)
 	if (susfs_selinux_hide_force)
 		return true;
 	return pfn_ksu_selinux_hide_running && *pfn_ksu_selinux_hide_running;
+}
+
+/* Exported to the query layer so both halves of selinux_hide answer to the
+ * same switch and the same app id test. */
+bool susfs_selinux_hide_armed(void)
+{
+	return susfs_selinux_hide_enabled();
+}
+
+bool susfs_selinux_app_id(void)
+{
+	return current_uid().val % SUSFS_PER_USER_RANGE >=
+	       SUSFS_SELINUX_HIDE_MIN_UID;
 }
 
 /* The context names are fixed strings (u:r:su:, u:r:ksu:, u:r:magisk:,
@@ -271,11 +285,16 @@ int susfs_selinux_hide_init(void)
 		   susfs_selinux_hide_setprocattr_ok ? "on" : "off");
 	/* Prototype only: selinux_ctx_test=1 logs a forced context->sid parse. */
 	susfs_selinux_ctx_probe();
+	/* Query half: selinuxfs context/access/status.  It arms on its own
+	 * after the gate above is settled, and a failure there must not undo
+	 * the three slots. */
+	susfs_selinux_query_init();
 	return 0;
 }
 
 void susfs_selinux_hide_exit(void)
 {
+	susfs_selinux_query_exit();
 	if (susfs_selinux_hide_setprocattr_ok)
 		ksu_lsm_unhook(&sh_setprocattr);
 	ksu_lsm_unhook(&sh_post_setxattr);
