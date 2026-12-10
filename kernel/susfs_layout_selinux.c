@@ -120,9 +120,11 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 						for (k = j - 1; k >= 0 && k >= j - 12; k--) {
 							u32 a = ins[k];
 
+							/* add xB, xState, #imm: the base is
+							 * the destination, its source is the
+							 * state argument (any register). */
 							if (!insn_is_add_imm(a) ||
-							    insn_rd(a) != base ||
-							    insn_rn(a) != base)
+							    insn_rd(a) != base)
 								continue;
 							out->state_policy = insn_imm12(a);
 							out->policy_sidtab = 0;
@@ -151,7 +153,7 @@ static int selinux_derive_context(struct susfs_selinux_code_layout *out)
 {
 	unsigned long fn = find_kernel_symbol_exact_any("string_to_context_struct");
 	u32 ins[SELINUX_CODE_INSNS];
-	u32 ctx = 3;
+	bool alias[32];
 	size_t size = 0, str_off = 0, len_off = 0;
 	bool progress;
 	int i;
@@ -161,10 +163,17 @@ static int selinux_derive_context(struct susfs_selinux_code_layout *out)
 	if (copy_code(fn, ins, sizeof(ins)))
 		return -EFAULT;
 
-	for (i = 0; i < 12; i++) {
-		if (insn_is_mov(ins[i]) && insn_rm(ins[i]) == 3) {
-			ctx = insn_rd(ins[i]);
-			break;
+	/* ctx arrives in x3, and the compiler keeps using x3 for the zeroing stores
+	 * while reading the fields back through a copy (mov xD, x3).  Follow the
+	 * copies so both count as the same object. */
+	memset(alias, 0, sizeof(alias));
+	alias[3] = true;
+	for (i = 0; i < 48; i++) {
+		if (insn_is_mov(ins[i])) {
+			u32 d = insn_rd(ins[i]), m = insn_rm(ins[i]);
+
+			if (alias[m])
+				alias[d] = true;
 		}
 	}
 
@@ -176,7 +185,7 @@ static int selinux_derive_context(struct susfs_selinux_code_layout *out)
 			u32 in = ins[i];
 			size_t off, len;
 
-			if (insn_rn(in) != ctx)
+			if (!alias[insn_rn(in)])
 				continue;
 			if (insn_is_stp_zr(in)) {
 				off = insn_stp_off(in);
@@ -201,20 +210,24 @@ static int selinux_derive_context(struct susfs_selinux_code_layout *out)
 		u32 in = ins[i];
 		size_t off;
 
-		if (insn_rn(in) != ctx)
+		if (!alias[insn_rn(in)] || !insn_is_str_zr(in))
 			continue;
-		if (insn_is_str_zr(in)) {
-			off = insn_imm12(in) * 8;
-			if (off + 8 <= size && off > str_off)
-				str_off = off;
-		} else if (insn_is_str_wzr(in)) {
-			off = insn_imm12(in) * 4;
-			/* len follows user/role/type: the 4-byte slot after the
-			 * first 16 bytes.  The range is zeroed in pieces too,
-			 * which is why only the head is considered here. */
-			if (off < 16 && off + 4 <= str_off && off > len_off)
-				len_off = off;
-		}
+		off = insn_imm12(in) * 8;
+		if (off + 8 <= size && off > str_off)
+			str_off = off;
+	}
+	for (i = 0; i < 96; i++) {
+		u32 in = ins[i];
+		size_t off;
+
+		if (!alias[insn_rn(in)] || !insn_is_str_wzr(in))
+			continue;
+		/* len follows user/role/type: the 4-byte slot right after the
+		 * first 16 bytes.  The range is zeroed in pieces too, which is
+		 * why only the head is considered here. */
+		off = insn_imm12(in) * 4;
+		if (off < 16 && off + 4 <= str_off && off > len_off)
+			len_off = off;
 	}
 
 	if (size < 32 || size > 128 || !str_off || !len_off ||
