@@ -31,6 +31,7 @@
 #include <linux/sched/signal.h>
 
 #include "btf_layout.h"
+#include "susfs_layout_selinux.h"
 #include "hk.h"		/* hk_resolve: the HooKern symbol lookup */
 #include "susfs_selinux_ctx.h"
 #include "susfs_log.h"
@@ -82,9 +83,17 @@ module_param_named(selinux_ctx_test, selinux_ctx_test, bool, 0644);
 
 static bool logged_offsets;
 
-int susfs_selinux_ctx_resolve(void)
+static bool ksu_ctx_parse_ready;
+
+/* Group A: the sid-parse path (state.policy, policy.sidtab/policydb, struct
+ * context).  The entry-layer offsets below are a separate step, so a kernel that
+ * can answer "sid of this context" does not need the inode/superblock layout. */
+static int susfs_selinux_ctx_resolve_parse(void)
 {
 	int rc = 0;
+
+	if (ksu_ctx_parse_ready)
+		return 0;
 
 	if (!selinux_state_addr)
 		selinux_state_addr = hk_resolve("selinux_state");
@@ -122,8 +131,22 @@ int susfs_selinux_ctx_resolve(void)
 	}
 
 	if (susfs_btf_layout_init()) {
-		SUSFS_LOGI("selinux_ctx: BTF unavailable\n");
-		return -ENOENT;
+		/* No vmlinux BTF (android12-5.10): the same values are decoded from
+		 * security_context_to_sid_core() and string_to_context_struct(). */
+		struct susfs_selinux_code_layout code;
+
+		if (susfs_code_selinux_layout(&code)) {
+			SUSFS_LOGI("selinux_ctx: BTF unavailable and its policy/context layout is not in the code - closing the layer\n");
+			return -ENOENT;
+		}
+		off_state_policy = code.state_policy;
+		off_policy_sidtab = code.policy_sidtab;
+		off_policy_policydb = code.policy_policydb;
+		off_ctx_len = code.ctx_len;
+		off_ctx_str = code.ctx_str;
+		ctx_size = code.ctx_size;
+		ksu_ctx_parse_ready = true;
+		return 0;
 	}
 	if (susfs_btf_member_offset_any("selinux_state", "policy",
 					&off_state_policy)) {
@@ -154,6 +177,18 @@ int susfs_selinux_ctx_resolve(void)
 		SUSFS_LOGI("selinux_ctx: no context size\n");
 		rc = -EINVAL;
 	}
+	if (rc)
+		return rc;
+	ksu_ctx_parse_ready = true;
+	return 0;
+}
+
+int susfs_selinux_ctx_resolve(void)
+{
+	int rc = susfs_selinux_ctx_resolve_parse();
+
+	if (rc)
+		return rc;
 	if (!rc && susfs_btf_member_offset("inode_security_struct", "sid",
 					   "uint", &off_isec_sid)) {
 		SUSFS_LOGI("selinux_ctx: no inode_security_struct.sid offset\n");
@@ -308,7 +343,7 @@ susfs_security_context_to_sid(const char *scontext, u32 len,
 
 	if (!scontext || !len || !sid)
 		return -EINVAL;
-	if (susfs_selinux_ctx_resolve())
+	if (susfs_selinux_ctx_resolve_parse())
 		return -ENOENT;
 
 	string_to_context = (susfs_string_to_context_fn)pfn_string_to_context_struct;
@@ -375,7 +410,7 @@ int __nocfi noinline susfs_security_context_sid(const char *scontext, u32 len,
 {
 	if (!scontext || !len || !sid_out)
 		return -EINVAL;
-	if (susfs_selinux_ctx_resolve())
+	if (susfs_selinux_ctx_resolve_parse())
 		return -ENOENT;
 	return susfs_security_context_to_sid(scontext, len, 0, sid_out, false);
 }
