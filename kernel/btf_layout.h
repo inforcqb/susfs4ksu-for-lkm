@@ -13,6 +13,10 @@ int susfs_btf_member_offset(const char *name, const char *member,
                             const char *type, size_t *offset);
 int susfs_btf_member_offset_any(const char *name, const char *member,
                                size_t *offset);
+/* @member one level down inside an anonymous struct member of @name (6.18 folded
+ * task_security_struct's fields into `struct { ... } avdcache;`). */
+int susfs_btf_member_offset_nested(const char *name, const char *member,
+                                  size_t *offset);
 int susfs_btf_enum_value(const char *name, const char *member, int *value);
 int susfs_btf_check_function(const char *name, const char *result,
                             const char *const *params, size_t count);

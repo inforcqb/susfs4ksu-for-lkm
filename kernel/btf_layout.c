@@ -342,6 +342,59 @@ int susfs_btf_member_offset_any(const char *name, const char *member,
     return 0;
 }
 
+/* Same as susfs_btf_member_offset_any(), but for a field that moved one level down into an
+ * anonymous struct: 6.18's task_security_struct became
+ *
+ *     struct task_security_struct { struct { u32 sid; u32 seqno; ... } avdcache; };
+ *
+ * so `sid` is no longer a direct member.  The offset is the outer member's offset plus the inner
+ * member's offset; a disagreement between two candidate paths is refused, not averaged. */
+int susfs_btf_member_offset_nested(const char *name, const char *member,
+                                   size_t *offset)
+{
+    u32 id, i;
+    bool found = false;
+    size_t actual = 0;
+
+    for (id = 1; id < susfs_btf_count; id++) {
+        const struct btf_type *t = susfs_btf_type(id);
+        const struct btf_member *members;
+        u32 bits;
+
+        if (!susfs_btf_named(t, name, BTF_KIND_STRUCT))
+            continue;
+        members = (const void *)(t + 1);
+        for (i = 0; i < BTF_INFO_VLEN(t->info); i++) {
+            const struct btf_type *inner;
+            const struct btf_member *im;
+            size_t inner_off;
+
+            inner = susfs_btf_type(susfs_btf_unwrap(members[i].type));
+            if (!inner || BTF_INFO_KIND(inner->info) != BTF_KIND_STRUCT)
+                continue;
+            im = susfs_btf_member(inner, member);
+            if (!im)
+                continue;
+            bits = susfs_btf_member_bits(inner, im);
+            if (bits % 8)
+                return -EINVAL;
+            inner_off = bits / 8;
+            bits = susfs_btf_member_bits(t, &members[i]);
+            if (bits % 8 || bits / 8 > t->size ||
+                t->size - bits / 8 < sizeof(u32))
+                return -EINVAL;
+            if (found && actual != bits / 8 + inner_off)
+                return -EINVAL;
+            actual = bits / 8 + inner_off;
+            found = true;
+        }
+    }
+    if (!found)
+        return -ENOENT;
+    *offset = actual;
+    return 0;
+}
+
 int susfs_btf_enum_value(const char *name, const char *member, int *value)
 {
     u32 id;

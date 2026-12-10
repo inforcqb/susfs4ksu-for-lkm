@@ -259,8 +259,13 @@ int susfs_selinux_ctx_resolve(void)
 	}
 	if (!rc && susfs_btf_member_offset("task_security_struct", "sid",
 					   "uint", &off_tsec_sid)) {
-		SUSFS_LOGI("selinux_ctx: no task_security_struct.sid offset\n");
-		rc = -EINVAL;
+		/* 6.18 moved the fields into an anonymous avdcache struct:
+		 * task_security_struct { struct { u32 sid; ... } avdcache; }. */
+		if (susfs_btf_member_offset_nested("task_security_struct", "sid",
+						   &off_tsec_sid)) {
+			SUSFS_LOGI("selinux_ctx: no task_security_struct.sid offset (direct or nested)\n");
+			rc = -EINVAL;
+		}
 	}
 	/* Once per load: the query layer resolves on every app write, and this
 	 * line would otherwise be the loudest thing in dmesg. */
