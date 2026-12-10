@@ -355,6 +355,15 @@ static bool susfs_q_slot_matches(void *slot, const char *symbol)
 		if (susfs_q_pad_branches_to(actual, addrs[i]))
 			return true;
 	}
+	/* Field diagnosis: the pad form differs between builds, so say what is
+	 * actually there instead of only that it did not match. */
+	if (actual && !(actual & 3)) {
+		u32 insn[4];
+
+		memcpy(insn, (void *)actual, sizeof(insn));
+		pr_warn("susfs_guard_lkm: selinux_query: %s slot %#lx insns %#x %#x %#x %#x\n",
+			symbol, actual, insn[0], insn[1], insn[2], insn[3]);
+	}
 	pr_warn("susfs_guard_lkm: selinux_query: %s slot holds %#lx, kallsyms has %#lx/%d\n",
 		symbol, actual, addrs[0], n);
 	return false;
