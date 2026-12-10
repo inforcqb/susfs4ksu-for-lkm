@@ -144,8 +144,7 @@ int susfs_selinux_ctx_resolve(void)
 	}
 	if (!rc && susfs_btf_member_offset_any("context", "type",
 						   &off_ctx_type)) {
-		SUSFS_LOGI("selinux_ctx: no context.type offset
-");
+		SUSFS_LOGI("selinux_ctx: no context.type offset\n");
 		rc = -EINVAL;
 	}
 	if (!rc && susfs_btf_member_offset_any("context", "len",
