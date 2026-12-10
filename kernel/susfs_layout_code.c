@@ -124,7 +124,11 @@ int susfs_code_hook_layout(const char *hook_name,
 			 * the register. */
 			rd = insn_rd(in);
 			reg_ok[rd] = (target == (heads & ~0xfffUL));
-			reg_base[rd] = (s64)page - (s64)heads;
+			/* Relative to security_hook_heads, not to the page the
+			 * instruction itself sits on: the add/ldr below use the
+			 * adrp target, and the symbol is usually not page aligned
+			 * (base measured on android12-5.10: -0x5c8). */
+			reg_base[rd] = (s64)target - (s64)heads;
 			continue;
 		}
 
@@ -150,16 +154,28 @@ int susfs_code_hook_layout(const char *hook_name,
 					if (cand >= 0 && cand <= 0x1000)
 						head_off = cand;
 				}
-			} else if (hook_off < 0 && insn_imm12(in) &&
-				   n + 2 < SUSFS_CODE_INSNS) {
-				/* The hook word: a load that is called.  A
-				 * word that is not branched to is the list's
-				 * next pointer, not the hook. */
-				if ((insn_is_blr(insns[n + 1]) &&
-				     insn_rn(insns[n + 1]) == rt) ||
-				    (insn_is_blr(insns[n + 2]) &&
-				     insn_rn(insns[n + 2]) == rt))
-					hook_off = (s64)insn_imm12(in) * 8;
+			} else if (hook_off < 0 && insn_imm12(in)) {
+				/* The hook word: a load that is called.  The
+				 * call can sit several instructions later - the
+				 * arguments are moved in between (measured on
+				 * android12-5.10: ldr at +21, blr at +31) - so
+				 * walk forward until the register is called or
+				 * written again. */
+				int j;
+
+				for (j = n + 1;
+				     j < SUSFS_CODE_INSNS && j <= n + 12; j++) {
+					u32 nxt = insns[j];
+					u32 wr;
+
+					if (insn_is_blr(nxt) &&
+					    insn_rn(nxt) == rt) {
+						hook_off = (s64)insn_imm12(in) * 8;
+						break;
+					}
+					if (insn_writes_rd(nxt, &wr) && wr == rt)
+						break;
+				}
 			}
 			reg_ok[rt] = false;
 			continue;
