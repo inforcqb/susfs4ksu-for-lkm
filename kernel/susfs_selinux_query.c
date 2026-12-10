@@ -90,80 +90,77 @@ static bool susfs_q_context_ok;
 static bool susfs_q_access_ok;
 static bool susfs_q_status_ok;
 
-/* The registration input: contexts a manager is expected to have injected.
- * They are resolved once, in the process that brings the module up, into the
- * hidden table below; nothing in the answer path looks at names again. */
-static const char *const susfs_sus_contexts[] = {
-	"u:r:su:s0", "u:object_r:su:s0",
-	"u:r:ksu:s0", "u:object_r:ksu:s0",
-	"u:r:ksud:s0", "u:object_r:ksud:s0",
-	"u:r:magisk:s0", "u:object_r:magisk:s0",
-	"u:r:zygisk:s0", "u:object_r:zygisk:s0",
-	"u:r:susfs:s0", "u:object_r:susfs:s0",
+/* The registration input.  Each name is tried as a domain and as an object
+ * type, with and without the _file suffix, so a manager that injects
+ * u:object_r:ksu_file:s0 is covered without naming it here.  Only the ones the
+ * policy really defines resolve; the rest are skipped. */
+static const char *const susfs_sus_type_names[] = {
+	"su", "ksu", "ksud", "magisk", "zygisk", "susfs",
 };
 
 #define SUSFS_SUS_TYPE_MAX	64
 
-/* Filled by susfs_selinux_sus_type_register() from a process context (module
- * load) and read-only afterwards: the sid covers that exact context, the type
- * value covers every other spelling of the same type. */
-struct susfs_sus_entry {
-	u32 sid;
-	u32 type;
-};
-
-static struct susfs_sus_entry susfs_sus_tab[SUSFS_SUS_TYPE_MAX];
+/* Filled by susfs_selinux_sus_type_register() in the loader's process context
+ * and read-only afterwards: it holds sids, nothing else. */
+static u32 susfs_sus_tab[SUSFS_SUS_TYPE_MAX];
 static int susfs_sus_tab_count;
 
-/* The compare half - upstream's susfs_is_sus_type_rcu.  It only ever looks at
- * the table the registering pass built. */
-static bool susfs_is_sus_type_rcu(u32 sid, u32 type)
+/* The compare half - upstream's susfs_is_sus_type_rcu, over sids. */
+static bool susfs_is_sus_type_rcu(u32 sid)
 {
 	int i, n = READ_ONCE(susfs_sus_tab_count);
 
-	for (i = 0; i < n; i++) {
-		if (READ_ONCE(susfs_sus_tab[i].type) == type)
+	for (i = 0; i < n; i++)
+		if (READ_ONCE(susfs_sus_tab[i]) == sid)
 			return true;
-		if (sid && READ_ONCE(susfs_sus_tab[i].sid) == sid)
-			return true;
-	}
 	return false;
 }
 
-static void susfs_sus_tab_add(u32 sid, u32 type)
+static void susfs_sus_tab_add(u32 sid)
 {
 	int i, n = susfs_sus_tab_count;
 
 	for (i = 0; i < n; i++)
-		if (susfs_sus_tab[i].sid == sid || susfs_sus_tab[i].type == type)
+		if (susfs_sus_tab[i] == sid)
 			return;
 	if (n >= SUSFS_SUS_TYPE_MAX)
 		return;
-	susfs_sus_tab[n].sid = sid;
-	susfs_sus_tab[n].type = type;
+	WRITE_ONCE(susfs_sus_tab[n], sid);
 	/* Publish the count last so a reader never sees a half-written row. */
 	smp_store_release(&susfs_sus_tab_count, n + 1);
+}
+
+static void susfs_sus_tab_try(const char *ctx)
+{
+	u32 sid = 0;
+
+	if (susfs_security_context_sid(ctx, strlen(ctx), &sid))
+		return;
+	susfs_sus_tab_add(sid);
+	SUSFS_LOGI("selinux_query: registered %s sid=%u\n", ctx, sid);
 }
 
 /* Rule registering pass: runs once, in the process that loads the module (the
  * same loader that decides whether selinux_hide is on).  A context the policy
  * does not define simply fails to resolve, which is the normal case for a
- * device whose manager never injected the su domain. */
+ * device whose manager never injected that type. */
 void susfs_selinux_sus_type_register(void)
 {
-	size_t i;
+	static const char *const fmts[] = {
+		"u:r:%s:s0", "u:object_r:%s:s0",
+		"u:r:%s_file:s0", "u:object_r:%s_file:s0",
+	};
+	char ctx[64];
+	size_t i, j;
 
-	for (i = 0; i < ARRAY_SIZE(susfs_sus_contexts); i++) {
-		const char *ctx = susfs_sus_contexts[i];
-		u32 sid = 0, type = 0;
-
-		if (susfs_security_context_type(ctx, strlen(ctx), &sid, &type))
-			continue;
-		susfs_sus_tab_add(sid, type);
-		SUSFS_LOGI("selinux_query: registered %s sid=%u type=%u\n",
-			   ctx, sid, type);
+	for (i = 0; i < ARRAY_SIZE(susfs_sus_type_names); i++) {
+		for (j = 0; j < ARRAY_SIZE(fmts); j++) {
+			snprintf(ctx, sizeof(ctx), fmts[j],
+				 susfs_sus_type_names[i]);
+			susfs_sus_tab_try(ctx);
+		}
 	}
-	SUSFS_LOGI("selinux_query: hidden table holds %d entries\n",
+	SUSFS_LOGI("selinux_query: hidden table holds %d sids\n",
 		   READ_ONCE(susfs_sus_tab_count));
 }
 
@@ -171,13 +168,13 @@ void susfs_selinux_sus_type_register(void)
  * the original node, which rejects it exactly as it always did. */
 static bool susfs_context_hidden(const char *ctx, size_t len)
 {
-	u32 sid = 0, type = 0;
+	u32 sid = 0;
 
 	if (!ctx || !len)
 		return false;
-	if (susfs_security_context_type(ctx, len, &sid, &type))
+	if (susfs_security_context_sid(ctx, len, &sid))
 		return false;
-	return susfs_is_sus_type_rcu(sid, type);
+	return susfs_is_sus_type_rcu(sid);
 }
 
 /* u32, not bool: xchg() has no 1-byte form on arm64. */
@@ -313,27 +310,29 @@ static int susfs_q_patch(void *slot, void *fn)
 			      KSU_PATCH_TEXT_FLUSH_DCACHE);
 }
 
-/* write_op[] entries are function pointers into .rodata; verify the slot still
- * holds the function we expect before rewriting it, so a layout change fails
- * closed instead of redirecting an unrelated callback. */
+/* write_op[]/file_operations entries are function pointers into .rodata.  On a
+ * CFI kernel the table holds the jump-table spelling (<fn>.cfi_jt), not the
+ * plain symbol, so the check accepts any address kallsyms has for the name -
+ * the same tolerance lsm_hook.c uses.  A name that resolves to none of them is
+ * a layout change, and the slot is left alone. */
 static bool susfs_q_slot_matches(void *slot, const char *symbol)
 {
-	unsigned long expect = find_kernel_symbol_exact(symbol);
+	unsigned long addrs[8];
 	unsigned long actual = *(unsigned long *)slot;
+	int n, i;
 
-	if (!expect) {
-		/* Static text symbols are in kallsyms on every KMI this module
-		 * ships for; without one there is nothing to compare, so take
-		 * the slot as it is. */
-		SUSFS_LOGI("selinux_query: %s unresolved, trusting slot\n", symbol);
+	n = ksu_find_symbol_all(symbol, addrs, (int)ARRAY_SIZE(addrs));
+	if (!n) {
+		SUSFS_LOGI("selinux_query: %s unresolved, trusting slot\n",
+			   symbol);
 		return true;
 	}
-	if (expect != actual) {
-		pr_warn("susfs_guard_lkm: selinux_query: %s slot holds %#lx, expected %#lx\n",
-			symbol, actual, expect);
-		return false;
-	}
-	return true;
+	for (i = 0; i < n; i++)
+		if (addrs[i] == actual)
+			return true;
+	pr_warn("susfs_guard_lkm: selinux_query: %s slot holds %#lx, kallsyms has %#lx/%d\n",
+		symbol, actual, addrs[0], n);
+	return false;
 }
 
 static void susfs_q_arm_context_access(void)
