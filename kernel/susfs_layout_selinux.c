@@ -154,7 +154,7 @@ static int selinux_derive_context(struct susfs_selinux_code_layout *out)
 	u32 ctx = 3;
 	size_t size = 0, str_off = 0, len_off = 0;
 	bool progress;
-	int n, i;
+	int i;
 
 	if (!fn)
 		return -ENOENT;
