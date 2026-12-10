@@ -471,6 +471,10 @@ void susfs_selinux_ctx_probe(void)
 	if (!selinux_ctx_test || selinux_ctx_probe_done)
 		return;
 	selinux_ctx_probe_done = 1;
+	/* Exercise the whole layer, not only the parse step: with no BTF this is
+	 * what runs the entry-layer derivation, and the offsets line below is the
+	 * diagnostic for it. */
+	(void)susfs_selinux_ctx_resolve();
 	rc = susfs_security_context_to_sid_force(probe_ctx,
 						 sizeof(probe_ctx) - 1, 0, &sid);
 	SUSFS_LOGI("selinux_ctx: force parse '%s' rc=%d sid=%u\n",
