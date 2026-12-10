@@ -77,7 +77,11 @@ static int ksu_lsm_probe_scall_layout(void)
         susfs_btf_member_offset_any("lsm_static_call", "hl", &l->hl) ||
         susfs_btf_member_offset_any("security_hook_list", "scalls", &l->hl_scalls) ||
         susfs_btf_member_offset_any("security_hook_list", "lsmid", &l->hl_lsmid) ||
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
+        /* From 6.12 on the entry has no hlist_node: lsm_static_call.hl points straight at
+         * it, so that member is not part of this layout and hl_list stays 0. */
         susfs_btf_member_offset_any("security_hook_list", "list", &l->hl_list) ||
+#endif
         susfs_btf_member_offset_any("security_hook_list", "hook", &l->hl_hook) ||
         susfs_btf_member_offset_any("lsm_id", "name", &l->lsmid_name) ||
         susfs_btf_member_offset_any("static_call_key", "func", &l->sck_func) ||
