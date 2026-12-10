@@ -461,8 +461,10 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 			break;
 		}
 	}
-	if (!l.sbsec_flags)
+	if (!l.sbsec_flags) {
+		SUSFS_LOGI("selinux_layout: no sbsec.flags (SBLABEL check not found)\n");
 		return -EINVAL;
+	}
 
 	/* sbsec.sid: in inode_doinit, the word read off that same load. */
 	if (sbsec_load) {
@@ -492,8 +494,11 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 				break;
 		}
 	}
-	if (!l.sbsec_sid)
+	if (!l.sbsec_sid) {
+		SUSFS_LOGI("selinux_layout: no sbsec.sid (flags=%zu load=%zu)\n",
+			   l.sbsec_flags, sbsec_load);
 		return -EINVAL;
+	}
 
 	l.isec_lock = ALIGN(l.isec_init + 1, 4);
 	/* LTO folded lbs_superblock to 0; read a slot whose value is 0 and verify. */
@@ -502,14 +507,22 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 		int val;
 
 		if (copy_from_kernel_nofault(&val, (void *)(blob + l.lbs_superblock),
-					     sizeof(val)) || val != 0)
+					     sizeof(val)) || val != 0) {
+			SUSFS_LOGI("selinux_layout: lbs slot %zu does not read 0\n",
+				   l.lbs_superblock);
 			return -EINVAL;
+		}
 	}
 
 	if (!l.cred_security || !l.tsec_sid || !l.isec_sid ||
 	    l.isec_sclass <= l.isec_sid || l.isec_init <= l.isec_sclass ||
-	    l.isec_lock <= l.isec_init)
+	    l.isec_lock <= l.isec_init) {
+		SUSFS_LOGI("selinux_layout: entry incomplete cred=%zu tsec=%zu "
+			   "isec=%zu sclass=%zu init=%zu lock=%zu\n",
+			   l.cred_security, l.tsec_sid, l.isec_sid,
+			   l.isec_sclass, l.isec_init, l.isec_lock);
 		return -EINVAL;
+	}
 
 	SUSFS_LOGI("selinux_layout: entry cred=%zu tsec.sid=%zu isec.sid=%zu "
 		   "sclass=%zu init=%zu lock=%zu sbsec.flags=%zu sid=%zu "
