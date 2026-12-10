@@ -359,10 +359,20 @@ static bool susfs_q_slot_matches(void *slot, const char *symbol)
 	 * actually there instead of only that it did not match. */
 	if (actual && !(actual & 3)) {
 		u32 insn[4];
+		unsigned long branch = 0;
+		long imm;
 
 		memcpy(insn, (void *)actual, sizeof(insn));
-		pr_warn("susfs_guard_lkm: selinux_query: %s slot %#lx insns %#x %#x %#x %#x\n",
-			symbol, actual, insn[0], insn[1], insn[2], insn[3]);
+		if (insn[0] == 0xd503245f &&
+		    (insn[1] & 0xfc000000) == 0x14000000) {
+			imm = insn[1] & 0x03ffffff;
+			if (imm & 0x02000000)
+				imm -= 0x04000000;
+			branch = actual + 4 + (unsigned long)(imm << 2);
+		}
+		pr_warn("susfs_guard_lkm: selinux_query: %s slot %#lx [%pS] insns %#x %#x, b-> %#lx [%pS]\n",
+			symbol, actual, (void *)actual, insn[0], insn[1],
+			branch, (void *)(branch ? branch : actual));
 	}
 	pr_warn("susfs_guard_lkm: selinux_query: %s slot holds %#lx, kallsyms has %#lx/%d\n",
 		symbol, actual, addrs[0], n);
