@@ -25,8 +25,8 @@ static bool insn_is_adrp(u32 i) { return (i & 0x9f000000) == 0x90000000; }
 static bool insn_is_ldr64(u32 i) { return (i & 0xffc00000) == 0xf9400000; }
 /* add Xd, Xn, #imm12 */
 static bool insn_is_add64(u32 i) { return (i & 0xffc00000) == 0x91000000; }
-/* sub Xd, Xn, #imm12 */
-static bool insn_is_sub64(u32 i) { return (i & 0xffc00000) == 0xd1000000; }
+/* blr Xn */
+static bool insn_is_blr(u32 i) { return (i & 0xfffffc1f) == 0xd63f0000; }
 
 static u32 insn_rd(u32 i) { return i & 0x1f; }
 static u32 insn_rn(u32 i) { return (i >> 5) & 0x1f; }
@@ -42,19 +42,53 @@ static s64 insn_adr_imm(u32 i)
 	return imm;
 }
 
+/* Does @i write a general-purpose register, and which one?
+ *
+ * A register is only followed while it provably still holds security_hook_heads
+ * + an added displacement, so every write to it has to end that tracking.  The
+ * case that made this necessary: the dispatcher loads the list head's first
+ * entry into the register that held the head address, and without the write the
+ * entry pointer kept being treated as heads-relative - the hook word was then
+ * read as another head (measured on android12-5.10: head=1984, which is no hook
+ * list at all). */
+static bool insn_writes_rd(u32 i, u32 *rd)
+{
+	u32 rt = i & 0x1f;
+
+	if ((i & 0x3b000000) == 0x39000000 ||	/* ldr/str, unsigned offset */
+	    (i & 0x3b000000) == 0x38000000 ||	/* ldr/str, unscaled/pre/post/register */
+	    (i & 0x3b000000) == 0x18000000) {	/* ldr literal */
+		*rd = rt;
+		return true;
+	}
+	if ((i & 0x1f000000) == 0x11000000 ||	/* add/sub immediate */
+	    (i & 0x1f200000) == 0x0b000000) {	/* add/sub shifted register */
+		*rd = rt;
+		return true;
+	}
+	if ((i & 0x1f800000) == 0x12800000 ||	/* movn */
+	    (i & 0x1f800000) == 0x52800000 ||	/* movz */
+	    (i & 0x1f800000) == 0x72800000 ||	/* movk */
+	    (i & 0x7fe0ffe0) == 0x2a0003e0) {	/* mov Rd, Rm (orr with xzr) */
+		*rd = rt;
+		return true;
+	}
+	return false;
+}
+
 /* Walk @sym's first instructions and fill @out.  Every value comes from the
  * code; a register is only followed while it provably holds what we think
- * (adrp of the heads symbol, then adds to it), so an unrelated ldr cannot be
- * mistaken for the hook word. */
+ * (adrp of the heads page, then adds to it), and every other write to it ends
+ * the tracking, so an unrelated ldr cannot be mistaken for the hook word. */
 int susfs_code_hook_layout(const char *hook_name,
 			   struct susfs_code_hook_layout *out)
 {
 	char sym[64];
 	unsigned long fn, heads;
 	s64 reg_base[SUSFS_CODE_MAX_REGS];	/* security_hook_heads + add */
-	s64 hook_off = -1, list_off = -1, head_off = -1;
+	s64 hook_off = -1, head_off = -1;
 	u32 insns[SUSFS_CODE_INSNS];
-	int n, i, got;
+	int n, i;
 
 	if (!hook_name || !out)
 		return -EINVAL;
@@ -73,74 +107,79 @@ int susfs_code_hook_layout(const char *hook_name,
 
 	for (n = 0; n < SUSFS_CODE_INSNS; n++) {
 		u32 in = insns[n];
+		u32 rd, rn, rt;
 
 		if (insn_is_adrp(in)) {
 			unsigned long page = (fn + (unsigned long)n * 4) & ~0xfffUL;
-			unsigned long target = page + (unsigned long)(insn_adr_imm(in) * 4096);
+			unsigned long target = page +
+				(unsigned long)(insn_adr_imm(in) * 4096);
 
-			/* Only the heads page is interesting; everything else
-			 * clears the register so a later ldr is not attributed
-			 * to the heads object. */
-			reg_base[insn_rd(in)] = (target == (heads & ~0xfffUL)) ? 0 : -1;
+			/* adrp yields the page base, not the symbol: track
+			 * the value relative to security_hook_heads itself, so
+			 * a "ldr [x8, #imm]" straight off the page still
+			 * lands on the right member.  Any other page clears
+			 * the register. */
+			rd = insn_rd(in);
+			reg_base[rd] = (target == (heads & ~0xfffUL)) ?
+				       (s64)page - (s64)heads : -1;
 			continue;
 		}
-		if (insn_is_add64(in) && reg_base[insn_rn(in)] >= 0) {
-			reg_base[insn_rd(in)] = reg_base[insn_rn(in)] + insn_imm12(in);
-			continue;
-		}
-		if (insn_is_ldr64(in) && reg_base[insn_rn(in)] >= 0) {
-			/* A ldr off the heads object is the head pointer; its
-			 * displacement names the member. */
-			head_off = reg_base[insn_rn(in)] + (s64)insn_imm12(in) * 8;
-			continue;
-		}
-		if (insn_is_sub64(in) && list_off < 0 && insn_imm12(in)) {
-			/* container_of(): the entry minus the hlist_node. */
-			list_off = insn_imm12(in);
-			continue;
-		}
-		if (insn_is_ldr64(in) && reg_base[insn_rn(in)] < 0 &&
-		    hook_off < 0 && insn_imm12(in) && n + 2 < SUSFS_CODE_INSNS) {
-			/* Only a word that is called counts as the hook: the
-			 * dispatcher loads it and branches to it in the next
-			 * couple of instructions (blr Xt). */
-			u32 rt = insn_rd(in);
 
-			if (((insns[n + 1] & 0xfffffc1f) == 0xd63f0000 &&
-			     insn_rn(insns[n + 1]) == rt) ||
-			    ((insns[n + 2] & 0xfffffc1f) == 0xd63f0000 &&
-			     insn_rn(insns[n + 2]) == rt)) {
-				hook_off = (s64)insn_imm12(in) * 8;
+		rd = insn_rd(in);
+		rn = insn_rn(in);
+		rt = insn_rd(in);
+
+		if (insn_is_add64(in) && reg_base[rn] >= 0) {
+			reg_base[rd] = reg_base[rn] + insn_imm12(in);
+			continue;
+		}
+
+		if (insn_is_ldr64(in)) {
+			if (reg_base[rn] >= 0) {
+				/* The list head - the only load taken off
+				 * security_hook_heads itself.  The register now
+				 * holds a node address, not the head. */
+				if (head_off < 0)
+					head_off = reg_base[rn] +
+						   (s64)insn_imm12(in) * 8;
+			} else if (hook_off < 0 && insn_imm12(in) &&
+				   n + 2 < SUSFS_CODE_INSNS) {
+				/* The hook word: a load that is called.  A
+				 * word that is not branched to is the list's
+				 * next pointer, not the hook. */
+				if ((insn_is_blr(insns[n + 1]) &&
+				     insn_rn(insns[n + 1]) == rt) ||
+				    (insn_is_blr(insns[n + 2]) &&
+				     insn_rn(insns[n + 2]) == rt))
+					hook_off = (s64)insn_imm12(in) * 8;
 			}
+			reg_base[rt] = -1;
+			continue;
 		}
+
+		if (insn_writes_rd(in, &rd))
+			reg_base[rd] = -1;
 	}
 
-	if (head_off >= 0 && hook_off >= 0 && list_off < 0) {
-		/* container_of() with a zero member compiles to nothing, so a
-		 * window with no subtraction says the node is the first
-		 * member.  Say so instead of leaving it silent. */
-		list_off = 0;
-		SUSFS_LOGI("layout_code: %s: no subtraction in the dispatch loop, "
-			   "the hlist_node is the first member\n", sym);
-	}
-	got = (head_off >= 0) + (hook_off >= 0) + (list_off >= 0);
-	if (got < 3) {
-		SUSFS_LOGI("layout_code: %s: head=%lld hook=%lld list=%lld - ",
-			   sym, head_off, hook_off, list_off);
-		SUSFS_LOGI("pattern incomplete, refusing\n");
+	if (head_off < 0 || hook_off < 0) {
+		SUSFS_LOGI("layout_code: %s: head=%lld hook=%lld - pattern "
+			   "incomplete, refusing\n", sym, head_off, hook_off);
 		return -ENOENT;
 	}
-	if (head_off < 0 || head_off > 0x800 || hook_off > 0x80 ||
-	    list_off > 0x80) {
-		SUSFS_LOGI("layout_code: %s: out-of-range head=%lld hook=%lld "
-			   "list=%lld, refusing\n", sym, head_off, hook_off,
-			   list_off);
+	if (head_off > 0x1000 || hook_off == 0 || hook_off > 0x80) {
+		SUSFS_LOGI("layout_code: %s: out-of-range head=%lld hook=%lld, "
+			   "refusing\n", sym, head_off, hook_off);
 		return -EINVAL;
 	}
 
+	/* container_of() around the hlist_node is a subtraction only when the
+	 * node is not the first member, and every kernel this path serves
+	 * (5.10 - 6.1) has it first - so there is nothing to look for and the
+	 * entry starts at the node.  A "sub" in the window is the frame
+	 * adjustment instead (measured on android12-5.10: sub sp, sp, #64). */
 	out->head_off = (size_t)head_off;
 	out->hook_off = (size_t)hook_off;
-	out->list_off = (size_t)list_off;
+	out->list_off = 0;
 	SUSFS_LOGI("layout_code: %s: head=%zu hook=%zu list=%zu (from code)\n",
 		   sym, out->head_off, out->hook_off, out->list_off);
 	return 0;
