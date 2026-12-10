@@ -910,6 +910,16 @@
       "phase": 18,
       "budget": 0
     },
+    "kernel/susfs_selinux_query.c": {
+      "layer": "F",
+      "phase": 14,
+      "budget": 0
+    },
+    "kernel/susfs_selinux_query.h": {
+      "layer": "F",
+      "phase": 14,
+      "budget": 0
+    },
     "kernel/susfs_selinux_hide.c": {
       "layer": "F",
       "phase": 14,
