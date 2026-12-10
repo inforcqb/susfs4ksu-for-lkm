@@ -94,14 +94,12 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 	int n, i;
 
 	if (!fn || !s2c) {
-		SUSFS_LOGI("selinux_layout: symbols core=%px s2c=%px
-",
+		SUSFS_LOGI("selinux_layout: symbols core=%px s2c=%px\n",
 			   (void *)fn, (void *)s2c);
 		return -ENOENT;
 	}
 	if (copy_code(fn, ins, SELINUX_CODE_INSNS * sizeof(*ins))) {
-		SUSFS_LOGI("selinux_layout: cannot read %px
-", (void *)fn);
+		SUSFS_LOGI("selinux_layout: cannot read %px\n", (void *)fn);
 		return -EFAULT;
 	}
 
@@ -158,8 +156,7 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 		}
 	}
 
-	SUSFS_LOGI("selinux_layout: core=%px words %08x %08x %08x %08x
-",
+	SUSFS_LOGI("selinux_layout: core=%px words %08x %08x %08x %08x\n",
 		   (void *)fn, ins[0], ins[1], ins[2], ins[3]);
 	return -ENOENT;
 }
