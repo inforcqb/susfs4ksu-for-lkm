@@ -318,65 +318,80 @@ static int susfs_q_patch(void *slot, void *fn)
  * symbol, and accept a pad whose branch lands on it.  Anything else means the
  * table moved and the slot stays untouched.
  */
-static bool susfs_q_pad_branches_to(unsigned long pad, unsigned long fn)
+/* Branch target of a "bti c; b <fn>" landing pad, 0 when it is not one. */
+static unsigned long susfs_q_pad_target(unsigned long pad)
 {
 	u32 insn[2] = { 0, 0 };
 	long imm;
 
 	if (!pad || pad & 3)
-		return false;
+		return 0;
 	memcpy(insn, (void *)pad, sizeof(insn));
-	if (insn[0] != 0xd503245f)		/* bti c */
-		return false;
-	if ((insn[1] & 0xfc000000) != 0x14000000)	/* b */
-		return false;
+	if (insn[0] != 0xd503245f ||			/* bti c */
+	    (insn[1] & 0xfc000000) != 0x14000000)	/* b */
+		return 0;
 	imm = insn[1] & 0x03ffffff;
-	if (imm & 0x02000000)			/* sign-extend imm26 */
+	if (imm & 0x02000000)				/* sign-extend imm26 */
 		imm -= 0x04000000;
 	/* "b" branches relative to its own address, i.e. pad + 4. */
-	return pad + 4 + (unsigned long)(imm << 2) == fn;
+	return pad + 4 + (unsigned long)(imm << 2);
 }
 
-static bool susfs_q_slot_matches(void *slot, const char *symbol)
+static bool susfs_q_pad_branches_to(unsigned long pad, unsigned long fn)
+{
+	return fn && susfs_q_pad_target(pad) == fn;
+}
+
+/* Is @addr a function whose kallsyms name carries @tail?  KernelSU replaces
+ * these very slots with my_write_context/my_write_access/
+ * my_sel_open_handle_status, so on a device the entry is somebody else's
+ * handler, not selinuxfs' own.  Matching on the member's tail keeps the check
+ * meaningful in both cases ("sel_write_context" and "my_write_context" both
+ * carry it) without having to know who hooked it first. */
+static bool susfs_q_name_has(unsigned long addr, const char *tail)
+{
+	char buf[KSYM_SYMBOL_LEN];
+	char *mod = NULL;
+	int len;
+
+	if (!addr)
+		return false;
+	len = ksu_symbol_name_of(addr, buf, &mod);
+	if (len <= 0)
+		return false;
+	return strstr(buf, tail) != NULL;
+}
+
+static bool susfs_q_slot_matches(void *slot, const char *symbol,
+				 const char *tail)
 {
 	unsigned long addrs[8];
 	unsigned long actual = *(unsigned long *)slot;
+	unsigned long target = 0;
 	int n, i;
 
+	/* Whatever the table already holds has to look like the handler: either
+	 * the selinuxfs function itself, a landing pad onto it, or another
+	 * component's replacement for it (KernelSU's, on a real device). */
 	n = ksu_find_symbol_all(symbol, addrs, (int)ARRAY_SIZE(addrs));
-	if (!n) {
-		SUSFS_LOGI("selinux_query: %s unresolved, trusting slot\n",
-			   symbol);
-		return true;
-	}
 	for (i = 0; i < n; i++) {
 		if (addrs[i] == actual)
 			return true;
 		if (susfs_q_pad_branches_to(actual, addrs[i]))
 			return true;
 	}
-	/* Field diagnosis: the pad form differs between builds, so say what is
-	 * actually there instead of only that it did not match. */
-	if (actual && !(actual & 3)) {
-		u32 insn[4];
-		unsigned long branch = 0;
-		long imm;
-
-		memcpy(insn, (void *)actual, sizeof(insn));
-		if (insn[0] == 0xd503245f &&
-		    (insn[1] & 0xfc000000) == 0x14000000) {
-			imm = insn[1] & 0x03ffffff;
-			if (imm & 0x02000000)
-				imm -= 0x04000000;
-			branch = actual + 4 + (unsigned long)(imm << 2);
-		}
-		pr_warn("susfs_guard_lkm: selinux_query: %s slot %#lx [%pS] insns %#x %#x, b-> %#lx [%pS]\n",
-			symbol, actual, (void *)actual, insn[0], insn[1],
-			branch, (void *)(branch ? branch : actual));
-	}
-	pr_warn("susfs_guard_lkm: selinux_query: %s slot holds %#lx, kallsyms has %#lx/%d\n",
-		symbol, actual, addrs[0], n);
+	if (susfs_q_name_has(actual, tail))
+		goto ok;
+	target = susfs_q_pad_target(actual);
+	if (target && susfs_q_name_has(target, tail))
+		goto ok;
+	pr_warn("susfs_guard_lkm: selinux_query: %s slot %#lx [%pS] does not look like %s\n",
+		symbol, actual, (void *)actual, symbol);
 	return false;
+ok:
+	SUSFS_LOGI("selinux_query: %s slot taken; displaced %pS (pass-through calls it)\n",
+		   symbol, (void *)actual);
+	return true;
 }
 
 static void susfs_q_arm_context_access(void)
@@ -391,7 +406,8 @@ static void susfs_q_arm_context_access(void)
 	susfs_q_context_slot = (susfs_write_op_fn *)write_op +
 			       SUSFS_SEL_CONTEXT_INO;
 	if (!*susfs_q_context_slot ||
-	    !susfs_q_slot_matches(susfs_q_context_slot, "sel_write_context"))
+	    !susfs_q_slot_matches(susfs_q_context_slot, "sel_write_context",
+				      "write_context"))
 		goto access;
 	susfs_q_context_orig = *susfs_q_context_slot;
 	if (susfs_q_patch(susfs_q_context_slot, (void *)susfs_q_write_context)) {
@@ -406,7 +422,8 @@ access:
 	susfs_q_access_slot = (susfs_write_op_fn *)write_op +
 			      SUSFS_SEL_ACCESS_INO;
 	if (!*susfs_q_access_slot ||
-	    !susfs_q_slot_matches(susfs_q_access_slot, "sel_write_access"))
+	    !susfs_q_slot_matches(susfs_q_access_slot, "sel_write_access",
+				      "write_access"))
 		return;
 	susfs_q_access_orig = *susfs_q_access_slot;
 	if (susfs_q_patch(susfs_q_access_slot, (void *)susfs_q_write_access)) {
@@ -434,7 +451,9 @@ static void susfs_q_arm_status(void)
 	}
 	susfs_q_status_open_slot = (susfs_status_open_fn *)(ops + off);
 	if (!*susfs_q_status_open_slot ||
-	    !susfs_q_slot_matches(susfs_q_status_open_slot, "sel_open_handle_status"))
+	    !susfs_q_slot_matches(susfs_q_status_open_slot,
+				      "sel_open_handle_status",
+				      "open_handle_status"))
 		return;
 	susfs_q_status_open_orig = *susfs_q_status_open_slot;
 	if (susfs_q_patch(susfs_q_status_open_slot, (void *)susfs_q_open_status)) {
