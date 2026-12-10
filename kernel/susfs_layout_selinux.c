@@ -43,8 +43,14 @@ static bool insn_is_add_imm(u32 i) { return (i & 0xffc00000) == 0x91000000; }
 static bool insn_is_ldr_imm(u32 i) { return (i & 0xffc00000) == 0xf9400000; }
 /* ldr Xt, [Xn], #imm9 (post-index) */
 static bool insn_is_ldr_post(u32 i) { return (i & 0xffe00c00) == 0xf8400400; }
-/* ldar Xt, [Xn] */
-static bool insn_is_ldar(u32 i) { return (i & 0xfffffc00) == 0xc8dffc00; }
+/* ldar Xt, [Xn], or the rcpc form ldapr the arm64 alternatives patch into it at
+ * boot on cores with LSE RCpc (measured in the QEMU bed: 0xc8dffd00 in the Image
+ * becomes 0xf8bfc100 at runtime). */
+static bool insn_is_ldar(u32 i)
+{
+	return (i & 0xfffffc00) == 0xc8dffc00 ||
+	       (i & 0xfffffc00) == 0xf8bfc000;
+}
 /* str Xzr, [Xn, #imm12 * 8] */
 static bool insn_is_str_zr(u32 i)
 {
@@ -156,10 +162,8 @@ static int selinux_derive_policy(struct susfs_selinux_code_layout *out)
 		}
 	}
 
-	SUSFS_LOGI("selinux_layout: core=%px words %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		   (void *)fn, ins[120], ins[121], ins[122], ins[123], ins[124],
-		   ins[125], ins[126], ins[127], ins[128], ins[129], ins[130],
-		   ins[131]);
+	SUSFS_LOGI("selinux_layout: core=%px: no policy load/sidtab sequence\n",
+		   (void *)fn);
 	return -ENOENT;
 }
 
