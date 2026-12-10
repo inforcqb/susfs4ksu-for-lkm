@@ -29,4 +29,23 @@ struct susfs_selinux_code_layout {
  */
 int susfs_code_selinux_layout(struct susfs_selinux_code_layout *out);
 
+/* The entry layer's values: the per-LSM blobs and the fields the inode label
+ * write touches.  Derived from selinux_inode_setxattr() and
+ * inode_doinit_with_dentry(). */
+struct susfs_selinux_entry_layout {
+	size_t cred_security;	/* struct cred.security */
+	size_t tsec_sid;	/* task_security_struct.sid */
+	size_t isec_sid;	/* inode_security_struct.sid */
+	size_t isec_sclass;
+	size_t isec_init;
+	size_t isec_lock;
+	size_t sbsec_flags;	/* superblock_security_struct.flags */
+	size_t sbsec_sid;
+	size_t lbs_cred;	/* member offset inside struct lsm_blob_sizes */
+	size_t lbs_inode;
+	size_t lbs_superblock;
+};
+
+int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out);
+
 #endif /* __SUSFS_LAYOUT_SELINUX_H */

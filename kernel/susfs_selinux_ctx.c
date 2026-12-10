@@ -31,6 +31,8 @@
 #include <linux/sched/signal.h>
 
 #include "btf_layout.h"
+#include <linux/uaccess.h>
+
 #include "susfs_layout_selinux.h"
 #include "hk.h"		/* hk_resolve: the HooKern symbol lookup */
 #include "susfs_selinux_ctx.h"
@@ -189,6 +191,48 @@ int susfs_selinux_ctx_resolve(void)
 
 	if (rc)
 		return rc;
+	if (susfs_btf_layout_init()) {
+		/* No BTF: the entry layer's values come out of the same code. */
+		struct susfs_selinux_entry_layout e;
+		unsigned long bs = hk_resolve("selinux_blob_sizes");
+		int v;
+
+		rc = susfs_code_selinux_entry(&e);
+		if (rc) {
+			SUSFS_LOGI("selinux_ctx: no BTF and the entry layout is not in the code (%d) - the inode label path stays off\n",
+				   rc);
+			return rc;
+		}
+		off_isec_sid = e.isec_sid;
+		off_isec_sclass = e.isec_sclass;
+		off_isec_init = e.isec_init;
+		off_isec_lock = e.isec_lock;
+		off_sbsec_flags = e.sbsec_flags;
+		off_sbsec_sid = e.sbsec_sid;
+		off_cred_security = e.cred_security;
+		off_tsec_sid = e.tsec_sid;
+		off_isec_base = 0;
+		off_cred_base = 0;
+		off_lbs_superblock = 0;
+		rc = -EINVAL;
+		if (!bs)
+			SUSFS_LOGI("selinux_ctx: selinux_blob_sizes is not in kallsyms");
+		else if (copy_from_kernel_nofault(&v, (char *)bs + e.lbs_cred, sizeof(v)) ||
+			 v < 0 || v > 4096)
+			SUSFS_LOGI("selinux_ctx: bad lbs_cred value");
+		else if (copy_from_kernel_nofault(&v, (char *)bs + e.lbs_inode, sizeof(v)) ||
+			 v < 0 || v > 4096)
+			SUSFS_LOGI("selinux_ctx: bad lbs_inode value");
+		else {
+			off_cred_base = READ_ONCE(*(int *)((char *)bs + e.lbs_cred));
+			off_isec_base = READ_ONCE(*(int *)((char *)bs + e.lbs_inode));
+			off_lbs_superblock = READ_ONCE(*(int *)((char *)bs + e.lbs_superblock));
+			rc = 0;
+		}
+		if (rc)
+			return rc;
+		goto have_entry_layout;
+	}
 	if (!rc && susfs_btf_member_offset("inode_security_struct", "sid",
 					   "uint", &off_isec_sid)) {
 		SUSFS_LOGI("selinux_ctx: no inode_security_struct.sid offset\n");
@@ -302,6 +346,7 @@ int susfs_selinux_ctx_resolve(void)
 			rc = -EINVAL;
 		}
 	}
+have_entry_layout:
 	/* Once per load: the query layer resolves on every app write, and this
 	 * line would otherwise be the loudest thing in dmesg. */
 	if (!rc && !logged_offsets) {

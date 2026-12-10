@@ -286,3 +286,236 @@ int susfs_code_selinux_layout(struct susfs_selinux_code_layout *out)
 	*out = l;
 	return 0;
 }
+
+/* ---- the entry layer -------------------------------------------------------
+ *
+ * selinux_inode_setxattr() carries most of it:
+ *
+ *   ldr  x8, [current, #<cred.security>]
+ *   ldrsw x11, [x9]            ; selinux_blob_sizes.lbs_cred (member offset 0)
+ *   ldrsw x9, [x9, #8]         ; selinux_blob_sizes.lbs_inode
+ *   add  x8, x8, x11           ; cred blob
+ *   add  x9, x10, x9           ; inode blob (x10 = inode->i_security)
+ *   ldr  w1, [x8, #4]          ; task_security_struct.sid
+ *   ldr  w2, [x9, #0x1c]       ; inode_security_struct.sid
+ *   ldrh w3, [x9, #0x20]       ; .sclass
+ *   ldrb w8, [x9, #0x22]       ; .initialized
+ *   ldrb w8, [sbsec, #0x16]    ; .flags, then tbnz #4 -> SBLABEL_MNT
+ *
+ * inode_doinit_with_dentry() reads superblock_security_struct.sid right after
+ * loading sb->s_security, which is where its offset comes from.  isec.lock is
+ * the 4-byte-aligned slot right after .initialized (checked against every BTF
+ * kernel in the matrix: 5.15/6.1/6.12/6.18 all have lock = init + 2).
+ * selinux_blob_sizes.lbs_superblock is folded to 0 by LTO (no instruction reads
+ * it), so the module reads a 0-valued slot instead; the value is verified here.
+ */
+
+#define ENTRY_INSNS	320
+
+static bool insn_is_ldrsw(u32 i) { return (i & 0xffc00000) == 0xb9800000; }
+static bool insn_is_ldr_w(u32 i) { return (i & 0xffc00000) == 0xb9400000; }
+static bool insn_is_ldrh(u32 i) { return (i & 0xffc00000) == 0x79400000; }
+static bool insn_is_ldrb(u32 i) { return (i & 0xffc00000) == 0x39400000; }
+static bool insn_is_tbnz(u32 i) { return (i & 0x7f000000) == 0x37000000; }
+static bool insn_is_add_reg(u32 i) { return (i & 0xffe00000) == 0x8b000000; }
+
+static u32 insn_tbz_bit(u32 i) { return (i >> 19) & 0x1f; }
+static u32 insn_rm_sh(u32 i) { return (i >> 16) & 0x1f; }
+
+static u32 *selinux_ins_entry;
+
+int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
+{
+	unsigned long fn = find_kernel_symbol_exact_any("selinux_inode_setxattr");
+	unsigned long fn2 = find_kernel_symbol_exact_any("inode_doinit_with_dentry");
+	unsigned long blob = find_kernel_symbol_exact_any("selinux_blob_sizes");
+	struct susfs_selinux_entry_layout l;
+	u32 *ins;
+	u32 tsec_reg = 0, isec_reg = 0;
+	size_t sbsec_load = 0;
+	int n;
+
+	if (!out)
+		return -EINVAL;
+	if (!fn || !fn2 || !blob)
+		return -ENOENT;
+	memset(&l, 0, sizeof(l));
+
+	ins = selinux_ins_entry;
+	if (!ins) {
+		ins = kzalloc(ENTRY_INSNS * sizeof(*ins), GFP_KERNEL);
+		if (!ins)
+			return -ENOMEM;
+		selinux_ins_entry = ins;
+	}
+	if (copy_code(fn, ins, ENTRY_INSNS * sizeof(*ins)))
+		return -EFAULT;
+
+	for (n = 0; n < ENTRY_INSNS; n++) {
+		u32 in = ins[n];
+		u32 rd = insn_rd(in), rn = insn_rn(in);
+		int j;
+
+		if (!insn_is_ldrsw(in) || insn_imm12(in) * 4 > 0x40)
+			continue;
+		/* The base has to be &selinux_blob_sizes: find its adrp+add. */
+		{
+			bool is_blob = false;
+
+			for (j = n - 1; j >= 0 && j >= n - 4; j--) {
+				u32 a = ins[j];
+
+				if (insn_is_add_imm(a) && insn_rd(a) == rn &&
+				    insn_rn(a) == rn)
+					is_blob = true;
+			}
+			if (!is_blob)
+				continue;
+		}
+		{
+			u32 off = insn_imm12(in) * 4;
+			u32 oreg = rd;
+			int k;
+
+			for (k = n + 1; k < ENTRY_INSNS && k <= n + 12; k++) {
+				u32 a = ins[k];
+				u32 d, s, m;
+
+				if (!insn_is_add_reg(a))
+					continue;
+				d = insn_rd(a);
+				s = insn_rn(a);
+				m = insn_rm_sh(a);
+				if (m != oreg)
+					continue;
+				if (!tsec_reg) {
+					l.lbs_cred = off;
+					tsec_reg = d;
+					/* cred.security: the load that produced s */
+					{
+						int q;
+
+						for (q = k - 1; q >= 0 && q >= k - 8; q--) {
+							if (insn_is_ldr_imm(ins[q]) &&
+							    insn_rd(ins[q]) == s) {
+								l.cred_security =
+									insn_imm12(ins[q]) * 8;
+								break;
+							}
+						}
+					}
+				} else if (!isec_reg) {
+					l.lbs_inode = off;
+					isec_reg = d;
+				}
+				break;
+			}
+		}
+	}
+
+	if (!tsec_reg || !isec_reg)
+		return -ENOENT;
+
+	/* Fields off the two blobs. */
+	for (n = 0; n < ENTRY_INSNS; n++) {
+		u32 in = ins[n];
+		u32 rn = insn_rn(in);
+
+		if (rn == tsec_reg && !l.tsec_sid && insn_is_ldr_w(in) &&
+		    insn_imm12(in) * 4 < 0x20)
+			l.tsec_sid = insn_imm12(in) * 4;
+		if (rn == isec_reg) {
+			if (insn_is_ldr_w(in) && !l.isec_sid &&
+			    insn_imm12(in) * 4 < 0x40)
+				l.isec_sid = insn_imm12(in) * 4;
+			if (insn_is_ldrh(in) && !l.isec_sclass &&
+			    insn_imm12(in) * 2 < 0x40)
+				l.isec_sclass = insn_imm12(in) * 2;
+			if (insn_is_ldrb(in) && !l.isec_init &&
+			    insn_imm12(in) < 0x40)
+				l.isec_init = insn_imm12(in);
+		}
+	}
+
+	/* sbsec.flags: ldrb followed by tbnz #4 (SBLABEL_MNT). */
+	for (n = 0; n + 1 < ENTRY_INSNS; n++) {
+		u32 in = ins[n];
+		u32 rd = insn_rd(in);
+
+		if (!insn_is_ldrb(in) || insn_imm12(in) > 0x40)
+			continue;
+		if (insn_is_tbnz(ins[n + 1]) && insn_rd(ins[n + 1]) == rd &&
+		    insn_tbz_bit(ins[n + 1]) == 4) {
+			u32 rn = insn_rn(in);
+			int j;
+
+			l.sbsec_flags = insn_imm12(in);
+			/* Where sbsec came from (sb->s_security). */
+			for (j = n - 1; j >= 0 && j >= n - 6; j--) {
+				if (insn_is_ldr_imm(ins[j]) && insn_rd(ins[j]) == rn) {
+					sbsec_load = insn_imm12(ins[j]) * 8;
+					break;
+				}
+			}
+			break;
+		}
+	}
+	if (!l.sbsec_flags)
+		return -EINVAL;
+
+	/* sbsec.sid: in inode_doinit, the word read off that same load. */
+	if (sbsec_load) {
+		if (copy_code(fn2, ins, ENTRY_INSNS * sizeof(*ins)))
+			return -EFAULT;
+		for (n = 0; n + 1 < ENTRY_INSNS; n++) {
+			u32 in = ins[n];
+			u32 rd = insn_rd(in);
+
+			if (!insn_is_ldr_imm(in) || insn_imm12(in) * 8 != sbsec_load)
+				continue;
+			/* the next load off rd with a small word offset */
+			{
+				int k;
+
+				for (k = n + 1; k < ENTRY_INSNS && k <= n + 8; k++) {
+					u32 b = ins[k];
+
+					if (insn_is_ldr_w(b) && insn_rn(b) == rd &&
+					    insn_imm12(b) * 4 < 0x20) {
+						l.sbsec_sid = insn_imm12(b) * 4;
+						break;
+					}
+				}
+			}
+			if (l.sbsec_sid)
+				break;
+		}
+	}
+	if (!l.sbsec_sid)
+		return -EINVAL;
+
+	l.isec_lock = ALIGN(l.isec_init + 1, 4);
+	/* LTO folded lbs_superblock to 0; read a slot whose value is 0 and verify. */
+	l.lbs_superblock = l.lbs_cred;
+	{
+		int val;
+
+		if (copy_from_kernel_nofault(&val, (void *)(blob + l.lbs_superblock),
+					     sizeof(val)) || val != 0)
+			return -EINVAL;
+	}
+
+	if (!l.cred_security || !l.tsec_sid || !l.isec_sid ||
+	    l.isec_sclass <= l.isec_sid || l.isec_init <= l.isec_sclass ||
+	    l.isec_lock <= l.isec_init)
+		return -EINVAL;
+
+	SUSFS_LOGI("selinux_layout: entry cred=%zu tsec.sid=%zu isec.sid=%zu "
+		   "sclass=%zu init=%zu lock=%zu sbsec.flags=%zu sid=%zu "
+		   "lbs.cred=%zu inode=%zu sb=%zu (from code)\n",
+		   l.cred_security, l.tsec_sid, l.isec_sid, l.isec_sclass,
+		   l.isec_init, l.isec_lock, l.sbsec_flags, l.sbsec_sid,
+		   l.lbs_cred, l.lbs_inode, l.lbs_superblock);
+	*out = l;
+	return 0;
+}
