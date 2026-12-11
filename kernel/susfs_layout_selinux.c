@@ -325,6 +325,29 @@ static u32 insn_rm_sh(u32 i) { return (i >> 16) & 0x1f; }
 
 static u32 *selinux_ins_entry;
 
+
+/* adrp Rd, label: the immediate is in 4 KiB units, relative to the page of
+ * the instruction. */
+static bool insn_is_adrp_insn(u32 i) { return (i & 0x9f000000) == 0x90000000; }
+static s64 insn_adrp_imm(u32 i)
+{
+	s64 imm = (((i >> 5) & 0x7ffff) << 2) | ((i >> 29) & 0x3);
+
+	if (imm & (1LL << 20))
+		imm -= (1LL << 21);
+	return imm;
+}
+/* Does @i write GPR @r?  Loads, adds, moves and selects do; stores do not. */
+static bool insn_writes_gpr(u32 i, u32 r)
+{
+	if (insn_rd(i) != r)
+		return false;
+	return insn_is_ldr_imm(i) || insn_is_ldr_w(i) || insn_is_ldrh(i) ||
+	       insn_is_ldrb(i) || insn_is_ldrsw(i) || insn_is_add_imm(i) ||
+	       insn_is_add_reg(i) || insn_is_mov(i) ||
+	       (i & 0xffe00c00) == 0x9a800000;	/* csel */
+}
+
 int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 {
 	unsigned long fn = find_kernel_symbol_exact_any("selinux_inode_setxattr");
@@ -332,9 +355,21 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 	unsigned long blob = find_kernel_symbol_exact_any("selinux_blob_sizes");
 	struct susfs_selinux_entry_layout l;
 	u32 *ins;
-	u32 tsec_reg = 0, isec_reg = 0;
+	u32 cred_regs[4], isec_regs[4];
+	int ncred = 0, nisec = 0;
+	struct {
+		size_t off;
+		size_t src_off;
+		u32 val_reg;
+		u32 base_reg;
+		u32 alias_reg;
+		int load_pos;
+		int add_pos;
+		bool inode;
+	} cand[8];
+	int ncand = 0;
 	size_t sbsec_load = 0, sb_off = 0;
-	int n, isec_pos = 0;
+	int n, i;
 
 	if (!out)
 		return -EINVAL;
@@ -352,114 +387,178 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 	if (copy_code(fn, ins, ENTRY_INSNS * sizeof(*ins)))
 		return -EFAULT;
 
-	for (n = 0; n < ENTRY_INSNS; n++) {
+	/* Find &selinux_blob_sizes and the ldrsw loads taken off it.  The
+	 * register is followed from its adrp, through any add, and the walk
+	 * ends at the first write to it: a load in the same window that is not
+	 * based on that register is not a blob member. */
+	for (n = 0; n < ENTRY_INSNS && ncand < ARRAY_SIZE(cand); n++) {
 		u32 in = ins[n];
-		u32 rd = insn_rd(in), rn = insn_rn(in);
+		u32 r;
+		s64 known;
+		unsigned long pc_page;
 		int j;
 
-		if (!insn_is_ldrsw(in) || insn_imm12(in) * 4 > 0x40)
+		if (!insn_is_adrp_insn(in))
 			continue;
-		/* The base has to be &selinux_blob_sizes: find its adrp+add. */
-		{
-			bool is_blob = false;
+		pc_page = (fn + (unsigned long)n * 4) & ~0xfffUL;
+		if ((s64)pc_page + insn_adrp_imm(in) * 4096 !=
+		    (s64)(blob & ~0xfffUL))
+			continue;
+		r = insn_rd(in);
+		known = (s64)(blob & ~0xfffUL);
+		for (j = n + 1; j < ENTRY_INSNS && j <= n + 24; j++) {
+			u32 a = ins[j];
 
-			/* The adrp+add that forms &selinux_blob_sizes can sit
-			 * several instructions above (6 on android13-5.10). */
-			for (j = n - 1; j >= 0 && j >= n - 12; j--) {
-				u32 a = ins[j];
-
-				if (insn_is_add_imm(a) && insn_rd(a) == rn &&
-				    insn_rn(a) == rn)
-					is_blob = true;
-			}
-			if (!is_blob)
+			if (insn_is_add_imm(a) && insn_rd(a) == r &&
+			    insn_rn(a) == r) {
+				known += insn_imm12(a);
 				continue;
+			}
+			if (insn_is_ldrsw(a) && insn_rn(a) == r) {
+				s64 off = known + (s64)insn_imm12(a) * 4 -
+					  (s64)blob;
+
+				if (off >= 0 && off <= 0x40 && !(off & 3)) {
+					cand[ncand].off = (size_t)off;
+					cand[ncand].val_reg = insn_rd(a);
+					cand[ncand].load_pos = j;
+					ncand++;
+				}
+				if (insn_rd(a) == r)
+					break;	/* the base itself was reused */
+				continue;
+			}
+			if (insn_writes_gpr(a, r))
+				break;
 		}
-		{
-			u32 off = insn_imm12(in) * 4;
-			u32 oreg = rd;
-			int k;
+	}
 
-			SUSFS_LOGI("selinux_layout: blob cand n=%d off=%u reg=%u\n",
-				   n, off, oreg);
-			for (k = n + 1; k < ENTRY_INSNS && k <= n + 12; k++) {
-				u32 a = ins[k];
-				u32 d, s, m;
+	/* Each loaded member offset is added to a blob pointer; the add's source
+	 * is where the module's own cred/inode pointer came from, and its dest
+	 * is the register the fields are read off. */
+	for (i = 0; i < ncand; i++) {
+		int k;
 
-				if (!insn_is_add_reg(a))
-					continue;
-				d = insn_rd(a);
-				s = insn_rn(a);
-				m = insn_rm_sh(a);
-				if (m != oreg)
-					continue;
-				SUSFS_LOGI("selinux_layout: blob cand n=%d add=%d d=%u\n",
-					   n, k, d);
-				if (!tsec_reg) {
-					l.lbs_cred = off;
-					tsec_reg = d;
-					/* cred.security: the load that produced s */
-					{
-						int q;
+		for (k = cand[i].load_pos + 1;
+		     k < ENTRY_INSNS && k <= cand[i].load_pos + 12; k++) {
+			u32 a = ins[k];
+			u32 d, m, s;
+			int q;
 
-						for (q = k - 1; q >= 0 && q >= k - 8; q--) {
-							if (insn_is_ldr_imm(ins[q]) &&
-							    insn_rd(ins[q]) == s) {
-								l.cred_security =
-									insn_imm12(ins[q]) * 8;
-								break;
-							}
-						}
-					}
-				} else if (!isec_reg) {
-					int q;
+			if (!insn_is_add_reg(a)) {
+				if (insn_writes_gpr(a, cand[i].val_reg))
+					break;
+				continue;
+			}
+			m = insn_rm_sh(a);
+			if (m != cand[i].val_reg)
+				continue;
+			d = insn_rd(a);
+			s = insn_rn(a);
+			cand[i].base_reg = d;
+			cand[i].add_pos = k;
+			/* The blob pointer can be copied before its fields are
+			 * read: "csel x8, xzr, x9, eq" on both 5.10 KMIs. */
+			{
+				int q2;
 
-					l.lbs_inode = off;
-					isec_reg = d;
-					isec_pos = k;
-					/* The blob pointer can be moved before its
-					 * fields are read: selinux_inode_setxattr
-					 * does "csel x8, xzr, x9, eq" and then loads
-					 * isec.sid/sclass/initialized off x8. */
-					for (q = k + 1;
-					     q < ENTRY_INSNS && q <= k + 8; q++) {
-						u32 c = ins[q];
+				for (q2 = k + 1; q2 < ENTRY_INSNS && q2 <= k + 8; q2++) {
+					u32 c = ins[q2];
 
-						if ((c & 0xffe00c00) != 0x9a800000 ||
-						    insn_rn(c) != 31 ||
-						    insn_rm_sh(c) != isec_reg)
-							continue;
-						isec_reg = insn_rd(c);
-						isec_pos = q;
+					if ((c & 0xffe00c00) == 0x9a800000 &&
+					    insn_rn(c) == 31 &&
+					    insn_rm_sh(c) == d) {
+						cand[i].alias_reg = insn_rd(c);
 						break;
 					}
 				}
+			}
+			/* cred.security is the load that produced the source */
+			for (q = k - 1; q >= 0 && q >= k - 8; q--) {
+				if (insn_is_ldr_imm(ins[q]) &&
+				    insn_rd(ins[q]) == s) {
+					cand[i].src_off = insn_imm12(ins[q]) * 8;
+					break;
+				}
+			}
+			break;
+		}
+	}
+
+	/* Classify by the fields its own add is immediately followed by: the
+	 * inode blob has half/byte fields, the cred blob only the u32 sid. */
+	for (i = 0; i < ncand; i++) {
+		int q;
+
+		if (!cand[i].base_reg)
+			continue;
+		for (q = cand[i].add_pos + 1;
+		     q < ENTRY_INSNS && q <= cand[i].add_pos + 10; q++) {
+			u32 a = ins[q];
+			u32 rn = insn_rn(a);
+
+			if (rn != cand[i].base_reg && rn != cand[i].alias_reg)
+				continue;
+			if (insn_is_ldrh(a) || insn_is_ldrb(a)) {
+				cand[i].inode = true;
 				break;
 			}
 		}
 	}
 
-	if (!tsec_reg || !isec_reg)
-		return -ENOENT;
+	for (i = 0; i < ncand; i++) {
+		if (!cand[i].base_reg)
+			continue;
+		if (cand[i].inode) {
+			if (!l.lbs_inode)
+				l.lbs_inode = cand[i].off;
+			if (nisec < (int)ARRAY_SIZE(isec_regs))
+				isec_regs[nisec++] = cand[i].base_reg;
+			if (cand[i].alias_reg &&
+			    nisec < (int)ARRAY_SIZE(isec_regs))
+				isec_regs[nisec++] = cand[i].alias_reg;
+		} else {
+			if (!l.lbs_cred) {
+				l.lbs_cred = cand[i].off;
+				cred_regs[ncred++] = cand[i].base_reg;
+			}
+			if (!l.cred_security)
+				l.cred_security = cand[i].src_off;
+		}
+	}
 
-	/* Fields off the two blobs. */
+	if (!nisec || !ncred) {
+		SUSFS_LOGI("selinux_layout: blob chains inode=%d cred=%d\n",
+			   nisec, ncred);
+		return -ENOENT;
+	}
+
+	/* Fields off the blobs. */
 	for (n = 0; n < ENTRY_INSNS; n++) {
 		u32 in = ins[n];
 		u32 rn = insn_rn(in);
 
-		if (rn == tsec_reg && !l.tsec_sid && insn_is_ldr_w(in) &&
-		    insn_imm12(in) * 4 < 0x20 &&
-		    (!isec_pos || n < isec_pos))
-			l.tsec_sid = insn_imm12(in) * 4;
-		if (rn == isec_reg && n > isec_pos) {
+		for (i = 0; i < ncred; i++) {
+			if (rn != cred_regs[i])
+				continue;
+			if (insn_is_ldr_w(in) && !l.tsec_sid &&
+			    insn_imm12(in) * 4 < 0x10)
+				l.tsec_sid = insn_imm12(in) * 4;
+		}
+		for (i = 0; i < nisec; i++) {
+			if (rn != isec_regs[i])
+				continue;
+			/* The inode blob's fields sit after its two pointers, so
+			 * anything below 0x10 belongs to the cred blob sharing
+			 * this register. */
 			if (insn_is_ldr_w(in) && !l.isec_sid &&
-			    insn_imm12(in) * 4 < 0x40)
+			    insn_imm12(in) * 4 >= 0x10 && insn_imm12(in) * 4 < 0x40)
 				l.isec_sid = insn_imm12(in) * 4;
 			if (insn_is_ldrh(in) && !l.isec_sclass &&
-			    insn_imm12(in) * 2 < 0x40)
+			    insn_imm12(in) * 2 >= 0x10 && insn_imm12(in) * 2 < 0x40)
 				l.isec_sclass = insn_imm12(in) * 2;
 			if (insn_is_ldrb(in) && !l.isec_init &&
-			    insn_imm12(in) < 0x40)
+			    insn_imm12(in) >= 0x10 && insn_imm12(in) < 0x40)
 				l.isec_init = insn_imm12(in);
 		}
 		/* .initialized is "if (isec->initialized == 1)": on 5.10.245
@@ -473,6 +572,11 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 			    insn_rn(c) == insn_rd(in) && insn_imm12(c) == 1)
 				l.isec_init = insn_imm12(in);
 		}
+	}
+	if (!l.tsec_sid || !l.isec_sid || !l.isec_sclass || !l.isec_init) {
+		SUSFS_LOGI("selinux_layout: blob fields tsec=%zu sid=%zu sclass=%zu init=%zu\n",
+			   l.tsec_sid, l.isec_sid, l.isec_sclass, l.isec_init);
+		return -EINVAL;
 	}
 
 	/* sbsec.flags: a byte/halfword load followed by tbnz #4 (SBLABEL_MNT).
