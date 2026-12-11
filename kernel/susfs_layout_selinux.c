@@ -333,7 +333,7 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 	struct susfs_selinux_entry_layout l;
 	u32 *ins;
 	u32 tsec_reg = 0, isec_reg = 0;
-	size_t sbsec_load = 0;
+	size_t sbsec_load = 0, sb_off = 0;
 	int n, isec_pos = 0;
 
 	if (!out)
@@ -475,10 +475,22 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 			int j;
 
 			l.sbsec_flags = insn_imm12(in);
-			/* Where sbsec came from (sb->s_security). */
+			/* Where sbsec came from (sb->s_security), and where that sb
+			 * came from (inode->i_sb): inode_doinit_with_dentry reads
+			 * sid through the same two loads. */
 			for (j = n - 1; j >= 0 && j >= n - 6; j--) {
 				if (insn_is_ldr_imm(ins[j]) && insn_rd(ins[j]) == rn) {
+					u32 sbreg = insn_rn(ins[j]);
+					int j2;
+
 					sbsec_load = insn_imm12(ins[j]) * 8;
+					for (j2 = j - 1; j2 >= 0 && j2 >= j - 6; j2--) {
+						if (insn_is_ldr_imm(ins[j2]) &&
+						    insn_rd(ins[j2]) == sbreg) {
+							sb_off = insn_imm12(ins[j2]) * 8;
+							break;
+						}
+					}
 					break;
 				}
 			}
@@ -497,24 +509,37 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 		for (n = 0; n + 1 < ENTRY_INSNS; n++) {
 			u32 in = ins[n];
 			u32 rd = insn_rd(in);
+			int k;
 
-			if (!insn_is_ldr_imm(in) || insn_imm12(in) * 8 != sbsec_load)
+			/* the inode->i_sb load ... */
+			if (!sb_off || !insn_is_ldr_imm(in) ||
+			    insn_imm12(in) * 8 != sb_off)
 				continue;
-			/* the next load off rd with a small word offset */
-			{
-				int k;
+			/* ... then the s_security load off it ... */
+			for (k = n + 1; k <= n + 8 && k < ENTRY_INSNS; k++) {
+				u32 b = ins[k];
+				u32 rd2;
 
-				/* The read can be far from the s_security load: in
-				 * inode_doinit_with_dentry() it is ~96 insns later. */
-				for (k = n + 1; k < ENTRY_INSNS && k <= n + 300; k++) {
-					u32 b = ins[k];
+				if (!insn_is_ldr_imm(b) || insn_rn(b) != rd ||
+				    insn_imm12(b) * 8 != sbsec_load)
+					continue;
+				rd2 = insn_rd(b);
+				/* ... then the word read far below. */
+				{
+					int m;
 
-					if (insn_is_ldr_w(b) && insn_rn(b) == rd &&
-					    insn_imm12(b) * 4 < 0x20) {
-						l.sbsec_sid = insn_imm12(b) * 4;
-						break;
+					for (m = k + 1; m < ENTRY_INSNS && m <= k + 300; m++) {
+						u32 c = ins[m];
+
+						if (insn_is_ldr_w(c) && insn_rn(c) == rd2 &&
+						    insn_imm12(c) * 4 < 0x20) {
+							l.sbsec_sid = insn_imm12(c) * 4;
+							break;
+						}
 					}
 				}
+				if (l.sbsec_sid)
+					break;
 			}
 			if (l.sbsec_sid)
 				break;
