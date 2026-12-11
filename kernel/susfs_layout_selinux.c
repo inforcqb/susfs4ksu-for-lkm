@@ -311,7 +311,7 @@ int susfs_code_selinux_layout(struct susfs_selinux_code_layout *out)
  * it), so the module reads a 0-valued slot instead; the value is verified here.
  */
 
-#define ENTRY_INSNS	320
+#define ENTRY_INSNS	512
 
 static bool insn_is_ldrsw(u32 i) { return (i & 0xffc00000) == 0xb9800000; }
 static bool insn_is_ldr_w(u32 i) { return (i & 0xffc00000) == 0xb9400000; }
@@ -645,7 +645,7 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 				if (!insn_is_ldr_imm(in) ||
 				    insn_imm12(in) * 8 != sbsec_load)
 					continue;
-				for (k = n + 1; k < ENTRY_INSNS && k <= n + 300; k++) {
+				for (k = n + 1; k < ENTRY_INSNS && k <= n + 480; k++) {
 					u32 b = ins[k];
 
 					if (insn_is_str_w(b) && insn_rn(b) == rd &&
