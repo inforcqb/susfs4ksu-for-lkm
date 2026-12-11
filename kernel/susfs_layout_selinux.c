@@ -510,6 +510,9 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 	for (i = 0; i < ncand; i++) {
 		if (!cand[i].base_reg)
 			continue;
+		SUSFS_LOGI("selinux_layout: cand off=%zu base=x%u alias=x%u inode=%d\n",
+			   cand[i].off, cand[i].base_reg, cand[i].alias_reg,
+			   cand[i].inode);
 		if (cand[i].inode) {
 			if (!l.lbs_inode)
 				l.lbs_inode = cand[i].off;
