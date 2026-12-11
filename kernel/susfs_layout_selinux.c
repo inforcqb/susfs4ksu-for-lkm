@@ -334,7 +334,7 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 	u32 *ins;
 	u32 tsec_reg = 0, isec_reg = 0;
 	size_t sbsec_load = 0;
-	int n;
+	int n, isec_pos = 0;
 
 	if (!out)
 		return -EINVAL;
@@ -410,8 +410,27 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 						}
 					}
 				} else if (!isec_reg) {
+					int q;
+
 					l.lbs_inode = off;
 					isec_reg = d;
+					isec_pos = k;
+					/* The blob pointer can be moved before its
+					 * fields are read: selinux_inode_setxattr
+					 * does "csel x8, xzr, x9, eq" and then loads
+					 * isec.sid/sclass/initialized off x8. */
+					for (q = k + 1;
+					     q < ENTRY_INSNS && q <= k + 8; q++) {
+						u32 c = ins[q];
+
+						if ((c & 0xffe00c00) != 0x9a800000 ||
+						    insn_rn(c) != 31 ||
+						    insn_rm_sh(c) != isec_reg)
+							continue;
+						isec_reg = insn_rd(c);
+						isec_pos = q;
+						break;
+					}
 				}
 				break;
 			}
@@ -427,9 +446,10 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 		u32 rn = insn_rn(in);
 
 		if (rn == tsec_reg && !l.tsec_sid && insn_is_ldr_w(in) &&
-		    insn_imm12(in) * 4 < 0x20)
+		    insn_imm12(in) * 4 < 0x20 &&
+		    (!isec_pos || n < isec_pos))
 			l.tsec_sid = insn_imm12(in) * 4;
-		if (rn == isec_reg) {
+		if (rn == isec_reg && n > isec_pos) {
 			if (insn_is_ldr_w(in) && !l.isec_sid &&
 			    insn_imm12(in) * 4 < 0x40)
 				l.isec_sid = insn_imm12(in) * 4;
