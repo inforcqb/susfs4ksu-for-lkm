@@ -378,6 +378,8 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 			u32 oreg = rd;
 			int k;
 
+			SUSFS_LOGI("selinux_layout: blob cand n=%d off=%u reg=%u\n",
+				   n, off, oreg);
 			for (k = n + 1; k < ENTRY_INSNS && k <= n + 12; k++) {
 				u32 a = ins[k];
 				u32 d, s, m;
@@ -389,6 +391,8 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 				m = insn_rm_sh(a);
 				if (m != oreg)
 					continue;
+				SUSFS_LOGI("selinux_layout: blob cand n=%d add=%d d=%u\n",
+					   n, k, d);
 				if (!tsec_reg) {
 					l.lbs_cred = off;
 					tsec_reg = d;
