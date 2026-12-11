@@ -462,6 +462,17 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 			    insn_imm12(in) < 0x40)
 				l.isec_init = insn_imm12(in);
 		}
+		/* .initialized is "if (isec->initialized == 1)": on 5.10.245
+		 * the check runs on a second copy of the blob pointer, so the
+		 * pattern rather than the register identifies it. */
+		if (!l.isec_init && insn_is_ldrb(in) && insn_imm12(in) < 0x40 &&
+		    n + 1 < ENTRY_INSNS) {
+			u32 c = ins[n + 1];
+
+			if ((c & 0xffc00000) == 0x71000000 && (c & 0x1f) == 31 &&
+			    insn_rn(c) == insn_rd(in) && insn_imm12(c) == 1)
+				l.isec_init = insn_imm12(in);
+		}
 	}
 
 	/* sbsec.flags: a byte/halfword load followed by tbnz #4 (SBLABEL_MNT).
