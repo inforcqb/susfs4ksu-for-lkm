@@ -363,7 +363,9 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 		{
 			bool is_blob = false;
 
-			for (j = n - 1; j >= 0 && j >= n - 4; j--) {
+			/* The adrp+add that forms &selinux_blob_sizes can sit
+			 * several instructions above (6 on android13-5.10). */
+			for (j = n - 1; j >= 0 && j >= n - 12; j--) {
 				u32 a = ins[j];
 
 				if (insn_is_add_imm(a) && insn_rd(a) == rn &&
