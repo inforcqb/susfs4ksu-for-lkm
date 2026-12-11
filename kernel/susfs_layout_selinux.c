@@ -464,19 +464,27 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 		}
 	}
 
-	/* sbsec.flags: ldrb followed by tbnz #4 (SBLABEL_MNT). */
+	/* sbsec.flags: a byte/halfword load followed by tbnz #4 (SBLABEL_MNT).
+	 * 5.10.252 reads it as a byte, 5.10.245 as a u16 (immediate scaled by 2). */
 	for (n = 0; n + 1 < ENTRY_INSNS; n++) {
 		u32 in = ins[n];
 		u32 rd = insn_rd(in);
+		u32 fl;
 
-		if (!insn_is_ldrb(in) || insn_imm12(in) > 0x40)
+		if (insn_is_ldrb(in))
+			fl = insn_imm12(in);
+		else if (insn_is_ldrh(in))
+			fl = insn_imm12(in) * 2;
+		else
+			continue;
+		if (fl > 0x40)
 			continue;
 		if (insn_is_tbnz(ins[n + 1]) && insn_rd(ins[n + 1]) == rd &&
 		    insn_tbz_bit(ins[n + 1]) == 4) {
 			u32 rn = insn_rn(in);
 			int j;
 
-			l.sbsec_flags = insn_imm12(in);
+			l.sbsec_flags = fl;
 			/* Where sbsec came from (sb->s_security), and where that sb
 			 * came from (inode->i_sb): inode_doinit_with_dentry reads
 			 * sid through the same two loads. */
