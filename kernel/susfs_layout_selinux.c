@@ -317,6 +317,7 @@ static bool insn_is_ldrsw(u32 i) { return (i & 0xffc00000) == 0xb9800000; }
 static bool insn_is_ldr_w(u32 i) { return (i & 0xffc00000) == 0xb9400000; }
 static bool insn_is_ldrh(u32 i) { return (i & 0xffc00000) == 0x79400000; }
 static bool insn_is_ldrb(u32 i) { return (i & 0xffc00000) == 0x39400000; }
+static bool insn_is_str_w(u32 i) { return (i & 0xffc00000) == 0xb9000000; }
 static bool insn_is_tbnz(u32 i) { return (i & 0x7f000000) == 0x37000000; }
 static bool insn_is_add_reg(u32 i) { return (i & 0xffe00000) == 0x8b000000; }
 
@@ -627,8 +628,41 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 		return -EINVAL;
 	}
 
-	/* sbsec.sid: in inode_doinit, the word read off that same load. */
+	/* sbsec.sid: superblock_security_struct is written by
+	 * selinux_set_mnt_opts(), and the only word store to it is the sid.
+	 * The read-based walk below is a fallback for kernels where that
+	 * function is not in kallsyms. */
 	if (sbsec_load) {
+		unsigned long fn3 =
+			find_kernel_symbol_exact_any("selinux_set_mnt_opts");
+
+		if (fn3 && !copy_code(fn3, ins, ENTRY_INSNS * sizeof(*ins))) {
+			for (n = 0; n < ENTRY_INSNS; n++) {
+				u32 in = ins[n];
+				u32 rd = insn_rd(in);
+				int k;
+
+				if (!insn_is_ldr_imm(in) ||
+				    insn_imm12(in) * 8 != sbsec_load)
+					continue;
+				for (k = n + 1; k < ENTRY_INSNS && k <= n + 300; k++) {
+					u32 b = ins[k];
+
+					if (insn_is_str_w(b) && insn_rn(b) == rd &&
+					    insn_imm12(b) * 4 < 0x20) {
+						l.sbsec_sid = insn_imm12(b) * 4;
+						break;
+					}
+					if (insn_writes_gpr(b, rd))
+						break;
+				}
+				if (l.sbsec_sid)
+					break;
+			}
+		}
+	}
+
+	if (!l.sbsec_sid && sbsec_load) {
 		if (copy_code(fn2, ins, ENTRY_INSNS * sizeof(*ins)))
 			return -EFAULT;
 		for (n = 0; n + 1 < ENTRY_INSNS; n++) {
