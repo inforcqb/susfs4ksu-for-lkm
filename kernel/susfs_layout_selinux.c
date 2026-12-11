@@ -480,7 +480,9 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 			{
 				int k;
 
-				for (k = n + 1; k < ENTRY_INSNS && k <= n + 8; k++) {
+				/* The read can be far from the s_security load: in
+				 * inode_doinit_with_dentry() it is ~96 insns later. */
+				for (k = n + 1; k < ENTRY_INSNS && k <= n + 300; k++) {
 					u32 b = ins[k];
 
 					if (insn_is_ldr_w(b) && insn_rn(b) == rd &&
