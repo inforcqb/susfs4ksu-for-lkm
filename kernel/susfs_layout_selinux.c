@@ -392,7 +392,7 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 	 * register is followed from its adrp, through any add, and the walk
 	 * ends at the first write to it: a load in the same window that is not
 	 * based on that register is not a blob member. */
-	for (n = 0; n < ENTRY_INSNS && ncand < ARRAY_SIZE(cand); n++) {
+	for (n = 0; n < ENTRY_INSNS && ncand < 4; n++) {
 		u32 in = ins[n];
 		u32 r;
 		s64 known;
@@ -510,24 +510,25 @@ int susfs_code_selinux_entry(struct susfs_selinux_entry_layout *out)
 	for (i = 0; i < ncand; i++) {
 		if (!cand[i].base_reg)
 			continue;
-		SUSFS_LOGI("selinux_layout: cand off=%zu base=x%u alias=x%u inode=%d\n",
-			   cand[i].off, cand[i].base_reg, cand[i].alias_reg,
-			   cand[i].inode);
 		if (cand[i].inode) {
-			if (!l.lbs_inode)
+			if (!nisec) {
 				l.lbs_inode = cand[i].off;
-			if (nisec < (int)ARRAY_SIZE(isec_regs))
 				isec_regs[nisec++] = cand[i].base_reg;
-			if (cand[i].alias_reg &&
-			    nisec < (int)ARRAY_SIZE(isec_regs))
-				isec_regs[nisec++] = cand[i].alias_reg;
-		} else {
-			if (!l.lbs_cred) {
-				l.lbs_cred = cand[i].off;
-				cred_regs[ncred++] = cand[i].base_reg;
+				if (cand[i].alias_reg)
+					isec_regs[nisec++] = cand[i].alias_reg;
+			} else if (cand[i].off == l.lbs_inode) {
+				/* 5.10.245 reads initialized off a second copy of
+				 * the same blob pointer; keep the extra register. */
+				if (nisec < (int)ARRAY_SIZE(isec_regs))
+					isec_regs[nisec++] = cand[i].base_reg;
+				if (cand[i].alias_reg &&
+				    nisec < (int)ARRAY_SIZE(isec_regs))
+					isec_regs[nisec++] = cand[i].alias_reg;
 			}
-			if (!l.cred_security)
-				l.cred_security = cand[i].src_off;
+		} else if (!ncred) {
+			l.lbs_cred = cand[i].off;
+			cred_regs[ncred++] = cand[i].base_reg;
+			l.cred_security = cand[i].src_off;
 		}
 	}
 
