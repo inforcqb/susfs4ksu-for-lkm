@@ -335,6 +335,64 @@ long __nocfi susfs_path_openat_decide(unsigned long *saved)
 	return (long)ERR_PTR(-ENOENT);
 }
 
+/* ---- structured targets: proc symlink resolvers (sus_map) ----
+ *
+ * map_files_get_link (fs/proc/base.c) and proc_fd_link (fs/proc/fd.c) both
+ * implement ei->op.proc_get_link:
+ *   int fn(struct dentry *dentry, struct path *path [, struct task_struct *task])
+ * On success (return 0) they populate *path and take a path_get() reference
+ * whose ownership transfers to proc_pid_readlink()/proc_pid_get_link() only on
+ * the 0 return path.  Running as an inline return hook in process context
+ * avoids kretprobe exception overhead and lets us drop the reference directly
+ * via path_put().
+ */
+extern void susfs_stub_map_files_get_link(void);
+extern unsigned long susfs_stub_map_files_get_link_tramp;
+extern void susfs_stub_proc_fd_link(void);
+extern unsigned long susfs_stub_proc_fd_link_tramp;
+
+static long __nocfi
+susfs_proc_link_decide(struct path *path, unsigned long raw_ret,
+		       enum susfs_hook_target target)
+{
+	struct susfs_inode_ctx ctx = { .inode = NULL, .ret = -ENOENT };
+	unsigned int i;
+	int skip = 0;
+
+	/* proc_get_link returns 32-bit int in w0 (0 on success, -errno on
+	 * failure); narrow through int so a zero-extended negative errno is
+	 * passed through unchanged. */
+	if ((int)raw_ret != 0 || !path || !path->dentry ||
+	    !READ_ONCE(targets[target].nconsumers))
+		return (long)raw_ret;
+	ctx.inode = d_inode(path->dentry);
+	ctx.path = path;
+	for (i = 0; i < CONSUMERS_MAX; i++) {
+		struct susfs_hook *c = READ_ONCE(targets[target].consumers[i]);
+
+		if (c && c->pre)
+			skip |= c->pre(&ctx);
+	}
+	if (!skip)
+		return (long)raw_ret;
+	/* Process context: drop the path_get() reference the resolver handed
+	 * out before turning the return value into an error. */
+	path_put(path);
+	return ctx.ret;
+}
+
+__visible __nocfi noinline long susfs_map_files_get_link_decide(unsigned long *saved)
+{
+	return susfs_proc_link_decide((struct path *)saved[1], saved[20],
+				      SUSFS_HOOK_TARGET_MAP_FILES_GET_LINK);
+}
+
+__visible __nocfi noinline long susfs_proc_fd_link_decide(unsigned long *saved)
+{
+	return susfs_proc_link_decide((struct path *)saved[1], saved[20],
+				      SUSFS_HOOK_TARGET_PROC_FD_LINK);
+}
+
 /* Only a target with a centre-owned wrapper can be inline-hooked and can carry
  * more than one consumer.  Raw targets are installed per consumer. */
 static struct hook_target *target_of(enum susfs_hook_target target)
@@ -350,6 +408,8 @@ static struct hook_target *target_of(enum susfs_hook_target target)
 	    target != SUSFS_HOOK_TARGET_PATH_LOOKUPAT &&
 	    target != SUSFS_HOOK_TARGET_FILENAME_LOOKUP &&
 	    target != SUSFS_HOOK_TARGET_PATH_OPENAT &&
+	    target != SUSFS_HOOK_TARGET_MAP_FILES_GET_LINK &&
+	    target != SUSFS_HOOK_TARGET_PROC_FD_LINK &&
 	    target != SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER &&
 	    target != SUSFS_HOOK_TARGET_SHOW_MAP &&
 	    target != SUSFS_HOOK_TARGET_SHOW_SMAP)
@@ -535,6 +595,26 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)susfs_inode_perm_stub,
 					 &susfs_inode_perm_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_MAP_FILES_GET_LINK) {
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_stub_map_files_get_link,
+					 &susfs_stub_map_files_get_link_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_PROC_FD_LINK) {
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_stub_proc_fd_link,
+					 &susfs_stub_proc_fd_link_tramp);
 		if (rc)
 			return SUSFS_HOOK_INSTALL_FAILED;
 		t->backend = BACKEND_INLINE;
@@ -1005,6 +1085,7 @@ static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
 	[SUSFS_HOOK_TARGET_M_SHOW]			= { "m_show", -1, NULL },
 	[SUSFS_HOOK_TARGET_PATH_LOOKUPAT]		= { "path_lookupat", 37, NULL },
 	[SUSFS_HOOK_TARGET_FILENAME_LOOKUP]		= { "filename_lookup", 36, NULL },
+	[SUSFS_HOOK_TARGET_PROC_FD_LINK]		= { "proc_fd_link", SUSFS_HOOK_PROC_FD_LINK, NULL },
 };
 
 int susfs_hooks_init(void)

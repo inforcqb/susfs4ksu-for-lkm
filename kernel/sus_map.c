@@ -749,6 +749,77 @@ static int sus_map_path_put_soon(const struct path *p)
 	return 0;
 }
 
+/* Shared predicate for map_files_get_link() and proc_fd_link().  Both
+ * implement ei->op.proc_get_link (int fn(struct dentry *, struct path *[,
+ * struct task_struct *])) and return 0 after writing *path + path_get(path). */
+static bool sus_map_should_hide_link(const struct inode *inode)
+{
+    atomic_inc(&n_getlink_calls);
+    if (!sus_map_gate_ok()) {
+        atomic_inc(&n_getlink_skip);
+        return false;
+    }
+    if (!inode || !inode->i_sb) {
+        atomic_inc(&n_getlink_skip);
+        return false;
+    }
+    if (!sus_map_lookup(inode->i_ino, inode->i_sb->s_dev)) {
+        atomic_inc(&n_getlink_nomatch);
+        return false;
+    }
+    return true;
+}
+
+/* Android's app_zygote (e.g. <pkg>_zygote) and zygote64/usap call
+ * FileDescriptorTable::Create()/ReopenOrDetach(), which readlink()s
+ * /proc/self/fd/N to match inherited framework resource APKs against the
+ * pre-fork table.  Hiding fd symlinks from those zygote processes makes
+ * ReopenOrDetach() try to re-open the hidden APK and abort.  Read
+ * group_leader->comm lock-free so the same helper is safe in both inline
+ * process context and the kretprobe exception fallback. */
+static bool sus_map_is_zygote_task(void)
+{
+    char comm[TASK_COMM_LEN];
+    size_t len;
+
+    memcpy(comm, current->group_leader->comm, TASK_COMM_LEN);
+    comm[TASK_COMM_LEN - 1] = '\0';
+    len = strnlen(comm, sizeof(comm));
+    if (len >= 7 && !memcmp(comm + len - 7, "_zygote", 7))
+        return true;
+    if (!strncmp(comm, "zygote", 6) || !strncmp(comm, "usap", 4) ||
+        !strcmp(comm, "main"))
+        return true;
+    return false;
+}
+
+/* Inline return-hook consumers (process context): susfs_hooks calls path_put()
+ * directly when pre() returns 1, avoiding kretprobe exception overhead and
+ * deferred task_work release. */
+static int sus_map_maplink_pre(void *arg)
+{
+    struct susfs_inode_ctx *ctx = arg;
+
+    if (!sus_map_should_hide_link(ctx->inode))
+        return 0;
+    atomic_inc(&n_map_files_hides);
+    pr_info_ratelimited("sus_map: hid proc link to ino=%lu (uid=%u)\n",
+                        ctx->inode->i_ino, current_uid().val);
+    ctx->ret = -ENOENT;
+    return 1;
+}
+
+static int sus_map_fdlink_pre(void *arg)
+{
+    if (sus_map_is_zygote_task()) {
+        atomic_inc(&n_getlink_calls);
+        atomic_inc(&n_getlink_skip);
+        return 0;
+    }
+    return sus_map_maplink_pre(arg);
+}
+
+/* Kretprobe fallback (used when inline return hooking is unavailable). */
 static int sus_map_maplink_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
     /* struct path *path is an output argument, filled only at return: save it here. */
@@ -762,50 +833,41 @@ static int sus_map_maplink_ret(struct kretprobe_instance *ri, struct pt_regs *re
     const struct path *p;
     struct inode *inode;
 
-    atomic_inc(&n_getlink_calls);
-    if ((long)regs_return_value(regs) != 0 || !outp) {
-        atomic_inc(&n_getlink_skip);
-        return 0;
-    }
-    if (!sus_map_gate_ok()) {
+    if ((int)regs_return_value(regs) != 0 || !outp) {
+        atomic_inc(&n_getlink_calls);
         atomic_inc(&n_getlink_skip);
         return 0;
     }
     p = (const struct path *)outp;
-    if (!p->dentry) {
-        atomic_inc(&n_getlink_skip);
+    inode = p->dentry ? d_inode(p->dentry) : NULL;
+    if (!sus_map_should_hide_link(inode))
         return 0;
-    }
-    inode = d_inode(p->dentry);
-    if (!inode) {
-        atomic_inc(&n_getlink_skip);
-        return 0;
-    }
-    if (!sus_map_lookup(inode->i_ino, inode->i_sb->s_dev)) {
-        atomic_inc(&n_getlink_nomatch);
-        return 0;
-    }
 
     atomic_inc(&n_map_files_hides);
-    /* The reference has to change hands with the answer.  map_files_get_link() runs
-     * `*path = vma->vm_file->f_path; path_get(path);` before it returns 0, and its only caller
-     * releases that reference on the SUCCESS path alone (proc_pid_readlink():
-     * `if (error) goto out; ... path_put(&path);`).  Turning the return into -ENOENT without
-     * taking the reference over leaked a dentry and a mount reference on every resolution of a
-     * hidden mapping's symlink - the mapped file keeps its own reference, so the dentry is never
-     * reclaimed and the mount can never be unmounted, and an app uid can do it in a loop.
-     *
-     * It cannot be released here (see sus_map_path_put_soon()), so it goes to task_work.  If even
-     * that fails the call keeps the kernel's own answer: a symlink that resolves is a tell, a
-     * silent leak is not. */
+    /* The reference has to change hands with the answer.  map_files_get_link() and
+     * proc_fd_link() both take a path_get(path) reference before returning 0, and their
+     * callers (proc_pid_readlink()/proc_pid_get_link()) release that reference on the
+     * SUCCESS path alone.  In the kretprobe exception context path_put() cannot sleep,
+     * so hand it to task_work; if queuing fails, keep the kernel's answer rather than
+     * leaking the reference. */
     if (sus_map_path_put_soon(p)) {
         atomic_inc(&n_map_files_putfail);
         return 0;
     }
-    pr_info_ratelimited("sus_map: hid map_files symlink to ino=%lu (uid=%u)\n",
+    pr_info_ratelimited("sus_map: hid proc link to ino=%lu (uid=%u)\n",
                         inode->i_ino, current_uid().val);
     regs_set_return_value(regs, (unsigned long)(long)-ENOENT);
     return 0;
+}
+
+static int sus_map_fdlink_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+    if (sus_map_is_zygote_task()) {
+        atomic_inc(&n_getlink_calls);
+        atomic_inc(&n_getlink_skip);
+        return 0;
+    }
+    return sus_map_maplink_ret(ri, regs);
 }
 
 static struct kretprobe kr_map_files = {
@@ -815,13 +877,30 @@ static struct kretprobe kr_map_files = {
     .data_size = sizeof(unsigned long),	/* the output struct path * */
     .maxactive = 16,
 };
+static struct kretprobe kr_proc_fd = {
+    .kp.symbol_name = "proc_fd_link",
+    .entry_handler = sus_map_maplink_entry,
+    .handler = sus_map_fdlink_ret,
+    .data_size = sizeof(unsigned long),	/* the output struct path * */
+    .maxactive = 64,
+};
 static bool kr_map_files_ok;
+static bool kr_proc_fd_ok;
 
 static const struct susfs_hook_probe map_files_probe = { .kr = &kr_map_files };
+static const struct susfs_hook_probe proc_fd_probe = { .kr = &kr_proc_fd };
+
 static struct susfs_hook map_files_hook = {
     .owner = "sus_map", .name = "map_files_get_link",
     .target = SUSFS_HOOK_TARGET_MAP_FILES_GET_LINK,
+    .pre = sus_map_maplink_pre,
     .probes = &map_files_probe, .nprobes = 1,
+};
+static struct susfs_hook proc_fd_hook = {
+    .owner = "sus_map", .name = "proc_fd_link",
+    .target = SUSFS_HOOK_TARGET_PROC_FD_LINK,
+    .pre = sus_map_fdlink_pre,
+    .probes = &proc_fd_probe, .nprobes = 1,
 };
 
 /* Kept in one table so init and exit cannot drift apart. */
@@ -1027,16 +1106,30 @@ static int sus_map_register_probes(void)
         SUSFS_LOGI("sus_map: %d/%d probes armed (%d rules)\n",
                 n, (int)N_MAP_PROBES, nmap);
 
-    /* The map_files hook is a kretprobe, so it lives outside map_probes[] (which
-     * holds struct kprobe *) and is tracked on its own; optional like the rest. */
+    /* The map_files/fd link hooks prefer the inline return-hook stub (process
+     * context, direct path_put) and fall back to kretprobes independently. */
     if (!kr_map_files_ok) {
         int rc = susfs_hook_register(&map_files_hook);
 
         if (rc < 0) {
-            pr_warn("sus_map: hook_register(proc_map_files_get_link) failed %d - readlink on a hidden mapping still names the file\n",
+            pr_warn("sus_map: hook_register(map_files_get_link) failed %d - readlink on a hidden mapping still names the file\n",
                     rc);
         } else {
             kr_map_files_ok = true;
+            SUSFS_LOGI("sus_map: map_files_get_link armed (%s)\n",
+                       rc == SUSFS_HOOK_OK ? "inline" : "kretprobe");
+        }
+    }
+    if (!kr_proc_fd_ok) {
+        int rc = susfs_hook_register(&proc_fd_hook);
+
+        if (rc < 0) {
+            pr_warn("sus_map: hook_register(proc_fd_link) failed %d - readlink on a hidden fd still names the file\n",
+                    rc);
+        } else {
+            kr_proc_fd_ok = true;
+            SUSFS_LOGI("sus_map: proc_fd_link armed (%s)\n",
+                       rc == SUSFS_HOOK_OK ? "inline" : "kretprobe");
         }
     }
 
@@ -1273,6 +1366,10 @@ void susfs_sus_map_exit(void)
     if (kr_map_files_ok) {
         susfs_hook_unregister(&map_files_hook);
         kr_map_files_ok = false;
+    }
+    if (kr_proc_fd_ok) {
+        susfs_hook_unregister(&proc_fd_hook);
+        kr_proc_fd_ok = false;
     }
     if (sus_map_show_armed) {
         susfs_hook_unregister(&sus_map_show_map_reg);

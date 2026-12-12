@@ -56,6 +56,9 @@
 	 * inner walker.  Either one covers every path-based operation, so the \
 	 * first that the probe proves out-of-line is the one to arm. */ \
 	X(FILENAME_LOOKUP,		filename_lookup)	\
-	X(PATH_LOOKUPAT,		path_lookupat)
+	X(PATH_LOOKUPAT,		path_lookupat)		\
+	/* /proc/<pid>/fd/<N> link resolution (fs/proc/fd.c): shares the \
+	 * ei->op.proc_get_link ABI with map_files_get_link. */ \
+	X(PROC_FD_LINK,			proc_fd_link)
 
 #endif /* _SUSFS_HOOK_SLOTS_H */
