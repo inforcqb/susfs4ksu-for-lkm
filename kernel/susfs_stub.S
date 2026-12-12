@@ -89,7 +89,8 @@
 #define STUB_KIND	STUB_KIND_RET
 #define STUB_DECIDE	susfs_path_lookupat_decide
 #define STUB_TRAMP	susfs_stub_path_lookupat_tramp
-#define STUB_SAVE	HK_SAVE_MIN
+/* the decide reads the out path at saved[2] (x2), so x2 has to be saved */
+#define STUB_SAVE	HK_SAVE_MIN3
 #include "susfs_stub_impl.inc"
 #undef STUB_NAME
 #undef STUB_KIND
@@ -101,7 +102,8 @@
 #define STUB_KIND	STUB_KIND_RET
 #define STUB_DECIDE	susfs_filename_lookup_decide
 #define STUB_TRAMP	susfs_stub_filename_lookup_tramp
-#define STUB_SAVE	HK_SAVE_MIN3
+/* the decide reads dfd/name at saved[0..1] and the out path at saved[3] (x3) */
+#define STUB_SAVE	HK_SAVE_MIN4
 #include "susfs_stub_impl.inc"
 #undef STUB_NAME
 #undef STUB_KIND
