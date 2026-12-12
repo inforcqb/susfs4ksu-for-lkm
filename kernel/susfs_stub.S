@@ -16,6 +16,12 @@
  * the old per-hook .S files until they are switched over.
  */
 
+/* Save-set bitmaps are shared with the C side; the .S cannot include hk_inline.h
+ * (it pulls <linux/types.h>), so the macro-only header is what makes HK_SAVE_* visible
+ * to the preprocessor here.  Without it the #if tests below are all false and the
+ * stubs save nothing but x30. */
+#include "HooKern/hk_inline_regs.h"
+
 #define STUB_KIND_ENTRY	1
 #define STUB_KIND_RET	0
 #define DENY_W0		0xffff	/* return the decision's value in w0 */
