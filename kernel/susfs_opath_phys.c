@@ -55,7 +55,8 @@
 #include <linux/moduleparam.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
-#include <linux/fcntl.h>	/* O_PATH, for the wrapper's flags fast path */
+#include <linux/fcntl.h>	/* O_PATH, O_CREAT, for the wrapper's flags fast path */
+#include <linux/uaccess.h>	/* get_user(), for openat2's how->flags on error paths */
 #include <asm/unistd.h>		/* __NR_openat, __NR_openat2, __NR_syscalls */
 #include <asm/ptrace.h>		/* struct pt_regs: the wrappers read the caller's argument
 				 * registers.  Written out because nothing else here reaches it -
@@ -363,14 +364,35 @@ __nocfi long susfs_opath_post_fd(long ret)
  * an open that open_redirect's name layer took over - still shows up as "a wrapper ran".  That
  * counter is what tells a device bring-up apart "the entry is not reached at all" from "the entry is
  * reached and the O_PATH test says no". */
-static inline bool opath_enotdir_hidden(const struct pt_regs *regs,
-					int flags_reg)
+static inline bool opath_has_creat(const struct pt_regs *regs, int flags_reg)
+{
+	u64 flags;
+
+	if (flags_reg >= 0)
+		return !!(regs->regs[flags_reg] & O_CREAT);
+	if (regs->regs[3] < sizeof(flags))
+		return false;
+	if (get_user(flags, (const u64 __user *)regs->regs[2]))
+		return false;
+	return !!(flags & O_CREAT);
+}
+
+static inline long opath_translate_err(const struct pt_regs *regs,
+				       int flags_reg, long ret)
 {
 	int dfd = (flags_reg == 1) ? AT_FDCWD : (int)regs->regs[0];
 	const char __user *upath = (const char __user *)
 		regs->regs[(flags_reg == 1) ? 0 : 1];
+	bool has_creat;
 
-	return sus_path_enotdir_hidden_user(dfd, upath);
+	if (ret == -ENOTDIR)
+		has_creat = false;
+	else if (ret == -EEXIST || ret == -ENOENT)
+		has_creat = true;
+	else
+		has_creat = opath_has_creat(regs, flags_reg);
+
+	return sus_path_open_err_user(dfd, upath, has_creat, ret);
 }
 
 #define SUSFS_OPATH_WRAPPER(fn, slot, flags_reg, kind)			\
@@ -400,9 +422,16 @@ static inline bool opath_enotdir_hidden(const struct pt_regs *regs,
 			}						\
 		}							\
 		ret = orig(regs);					\
-		if (unlikely(ret == -ENOTDIR) &&			\
-		    opath_enotdir_hidden(regs, (flags_reg)))		\
-			return -ENOENT;					\
+		if (unlikely(ret == -ENOTDIR || ret == -EEXIST ||	\
+			     ret == -EISDIR ||				\
+			     (ret == -ENOENT &&				\
+			      opath_has_creat(regs, (flags_reg))))) {	\
+			long fixed = opath_translate_err(regs,		\
+							 (flags_reg),	\
+							 ret);		\
+			if (fixed)					\
+				return fixed;				\
+		}							\
 		if ((flags_reg) >= 0 && !(regs->regs[flags_reg] & O_PATH))	\
 			return ret;					\
 		return susfs_opath_post_fd(ret);			\
