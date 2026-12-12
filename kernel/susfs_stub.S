@@ -180,6 +180,38 @@ susfs_stub_test_target:
 	ret
 	.size	susfs_stub_test_target, . - susfs_stub_test_target
 
+/* ---- RET self-test: same window shape, but the stub has to hand the decide's value
+ * back to the caller.  selftest_init calls the target through this stub and expects
+ * (a + b) + 1000; a stub that reloads saved[20] returns a + b and the test fails. ---- */
+
+#define STUB_NAME	susfs_stub_test_ret
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_stub_test_ret_decide
+#define STUB_TRAMP	susfs_stub_test_ret_tramp
+#define STUB_SAVE	HK_SAVE_MIN
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
+	.globl	susfs_stub_test_ret_target
+	.type	susfs_stub_test_ret_target, %function
+susfs_stub_test_ret_target:
+	bti	c
+	nop
+	nop
+	nop
+	nop
+	nop
+	nop
+	nop
+	nop
+	add	w0, w0, w1
+	ret
+	.size	susfs_stub_test_ret_target, . - susfs_stub_test_ret_target
+
 /* ---- debug surface: hook any kernel symbol, count its calls ---- */
 
 #define STUB_NAME	susfs_stub_debug
