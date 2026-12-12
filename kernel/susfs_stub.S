@@ -196,6 +196,7 @@ susfs_stub_test_target:
 #undef STUB_TRAMP
 #undef STUB_SAVE
 
+	.text
 	.globl	susfs_stub_test_ret_target
 	.type	susfs_stub_test_ret_target, %function
 susfs_stub_test_ret_target:
