@@ -27,9 +27,9 @@
 
 extern int susfs_stub_test(struct seq_file *m, void *v);
 extern unsigned long susfs_stub_test_tramp;
-extern void susfs_stub_test_ret(void);
+extern int susfs_stub_test_ret(void);
 extern unsigned long susfs_stub_test_ret_tramp;
-extern int susfs_stub_test_ret_target(int a, int b);
+extern int susfs_stub_test_ret_body(void);
 
 static atomic_t test_decide_calls = ATOMIC_INIT(0);
 static int selftest_enable;
@@ -39,8 +39,6 @@ module_param_named(deny, selftest_deny, int, 0644);
 
 static struct proc_dir_entry *selftest_node;
 static struct hk_inline selftest_hook = { .name = "susfs_stub_selftest" };
-static struct hk_inline selftest_ret_hook = { .name = "susfs_stub_selftest_ret" };
-static int selftest_ret_installed;
 
 /* The trampoline target: the real show callback.  hk replays this function's body entry,
  * so the stub's allow path lands in the body below. */
@@ -67,6 +65,13 @@ __visible __nocfi noinline int susfs_stub_test_decide(u64 *saved)
 __visible __nocfi noinline long susfs_stub_test_ret_decide(u64 *saved)
 {
 	return (long)saved[20] + 1000;
+}
+
+/* The asm stub has no KCFI hash; a direct call from a __nocfi wrapper keeps the
+ * call site free of a CFI check (and a plain bl needs no BTI landing pad). */
+static __nocfi noinline int selftest_call_ret_stub(void)
+{
+	return susfs_stub_test_ret();
 }
 
 /* Resolve the body from the KCFI entry stub: at +4 there is b <body>. */
@@ -116,34 +121,24 @@ void __init susfs_stub_selftest_init(void)
 		return;
 	}
 
-	/* RET contract: hook the assembly target through the template RET stub and
-	 * check that the decision's value (a + b + 1000), not the raw body return,
-	 * comes back.  The target has its own window, so it does not collide with
-	 * the ENTRY hook above. */
+	/* RET contract, without depending on hk's relocator: point the template stub's
+	 * trampoline at a module-local asm body (returns 3) and call the stub directly.
+	 * The decide returns saved[20] + 1000, so the caller must observe 1003; a stub
+	 * that reloads saved[20] observes 3. */
 	{
-		unsigned long rstub = (unsigned long)susfs_stub_test_ret;
-		unsigned long rbody =
-			selftest_body_addr((unsigned long)susfs_stub_test_ret_target);
+		int got;
 
-		rc = hk_inline_hook_addr(&selftest_ret_hook, "selftest_ret_target",
-					 rbody, NULL, NULL, &rstub,
-					 &susfs_stub_test_ret_tramp);
-		if (rc)
-			pr_err("susfs_stub_selftest: ret hook failed %d\n", rc);
-		else
-			selftest_ret_installed = 1;
+		WRITE_ONCE(susfs_stub_test_ret_tramp,
+			   (unsigned long)susfs_stub_test_ret_body);
+		got = selftest_call_ret_stub();
+		pr_info("susfs_stub_selftest: ret stub got %d (expect 1003) %s\n",
+			got, got == 1003 ? "ok" : "FAIL");
 	}
 
 	selftest_node = proc_create("stub_selftest", 0444, NULL, &selftest_ops);
 	if (!selftest_node) {
 		pr_err("susfs_stub_selftest: proc_create failed\n");
 		return;
-	}
-	if (selftest_ret_installed) {
-		int got = susfs_stub_test_ret_target(1, 2);
-
-		pr_info("susfs_stub_selftest: ret stub got %d (expect 1003) %s\n",
-			got, got == 1003 ? "ok" : "FAIL");
 	}
 	pr_info("susfs_stub_selftest: /proc/stub_selftest ready (deny=%d)\n", selftest_deny);
 }
@@ -156,9 +151,4 @@ void __exit susfs_stub_selftest_exit(void)
 	}
 	hk_inline_disable(&selftest_hook);
 	hk_inline_free(&selftest_hook);
-	if (selftest_ret_installed) {
-		hk_inline_disable(&selftest_ret_hook);
-		hk_inline_free(&selftest_ret_hook);
-		selftest_ret_installed = 0;
-	}
 }

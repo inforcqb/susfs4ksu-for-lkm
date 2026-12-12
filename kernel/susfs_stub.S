@@ -180,9 +180,9 @@ susfs_stub_test_target:
 	ret
 	.size	susfs_stub_test_target, . - susfs_stub_test_target
 
-/* ---- RET self-test: same window shape, but the stub has to hand the decide's value
- * back to the caller.  selftest_init calls the target through this stub and expects
- * (a + b) + 1000; a stub that reloads saved[20] returns a + b and the test fails. ---- */
+/* ---- RET self-test: the trampoline is pointed at susfs_stub_test_ret_body (returns
+ * 3) and the stub is called directly; the decide returns saved[20] + 1000, so the
+ * caller must observe 1003.  A stub that reloads saved[20] observes 3 and fails. ---- */
 
 #define STUB_NAME	susfs_stub_test_ret
 #define STUB_KIND	STUB_KIND_RET
@@ -197,21 +197,16 @@ susfs_stub_test_target:
 #undef STUB_SAVE
 
 	.text
-	.globl	susfs_stub_test_ret_target
-	.type	susfs_stub_test_ret_target, %function
-susfs_stub_test_ret_target:
+	/* The body the RET self-test's trampoline points at.  It is called with blr from
+	 * the stub, so it needs the BTI landing pad; it returns 3 and the decide turns
+	 * that into 1003 when the contract is honoured. */
+	.globl	susfs_stub_test_ret_body
+	.type	susfs_stub_test_ret_body, %function
+susfs_stub_test_ret_body:
 	bti	c
-	nop
-	nop
-	nop
-	nop
-	nop
-	nop
-	nop
-	nop
-	add	w0, w0, w1
+	mov	w0, #3
 	ret
-	.size	susfs_stub_test_ret_target, . - susfs_stub_test_ret_target
+	.size	susfs_stub_test_ret_body, . - susfs_stub_test_ret_body
 
 /* ---- debug surface: hook any kernel symbol, count its calls ---- */
 
