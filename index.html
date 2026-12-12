@@ -50,7 +50,7 @@
     "operatingSystem": "Android 12+",
     "description": "SUSFS 的可加载内核模块移植版，支持 arm64-v8a 与 GKI 5.10–6.18。",
     "url": "https://inforcqb.github.io/susfs4ksu-for-lkm/",
-    "downloadUrl": "https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r6",
+    "downloadUrl": "https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r7",
     "codeRepository": "https://github.com/inforcqb/susfs4ksu-for-lkm",
     "license": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
     "offers": {
@@ -96,7 +96,7 @@
         <a class="icon-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm" target="_blank" rel="noopener noreferrer" aria-label="查看 GitHub 源码">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5a9.5 9.5 0 0 0-3 18.52c.48.09.65-.2.65-.46v-1.8c-2.66.58-3.22-1.13-3.22-1.13-.44-1.1-1.06-1.4-1.06-1.4-.86-.59.07-.58.07-.58.96.07 1.46.98 1.46.98.85 1.45 2.22 1.03 2.76.79.09-.62.33-1.03.6-1.27-2.12-.24-4.35-1.06-4.35-4.72 0-1.04.37-1.9.98-2.57-.1-.24-.43-1.21.09-2.53 0 0 .8-.26 2.62.98a9.1 9.1 0 0 1 4.77 0c1.82-1.24 2.62-.98 2.62-.98.52 1.32.19 2.29.09 2.53.61.67.98 1.53.98 2.57 0 3.67-2.23 4.48-4.36 4.71.34.3.65.88.65 1.78v2.64c0 .26.17.55.66.46A9.5 9.5 0 0 0 12 2.5Z" fill="currentColor"/></svg>
         </a>
-        <a class="btn btn-primary btn-small" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r6" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-primary btn-small" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r7" target="_blank" rel="noopener noreferrer">
           下载
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
@@ -114,8 +114,8 @@
         <div class="hero-copy">
           <div class="hero-badges reveal">
             <span class="eyebrow"><span class="eyebrow-dot"></span>LOADABLE KERNEL MODULE</span>
-            <a class="release-pill" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r6" target="_blank" rel="noopener noreferrer">
-              发布版本 <strong>v2.4.0-r6</strong>（预发布）
+            <a class="release-pill" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r7" target="_blank" rel="noopener noreferrer">
+              发布版本 <strong>v2.4.0-r7</strong>（预发布）
               <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 9 9 3M4 3h5v5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </a>
           </div>
@@ -288,7 +288,7 @@
               <span class="step-num">02</span>
               <div>
                 <h3>载入模块</h3>
-                <p>KernelSU 使用 <code>ksud insmod</code>；其他环境使用 Release 附带的 <code>susfs_insmod</code>。</p>
+                <p>KernelSU 使用 <code>ksud insmod</code>；其他环境使用 Release 附带的 <code>susfs_insmod</code>（建议带 <code>-p</code>）。</p>
               </div>
             </li>
             <li>
@@ -352,13 +352,13 @@ adb push susfs_insmod /data/adb/loader/susfs_insmod
 
 <span class="c"># 2. 赋予执行权限并载入</span>
 adb shell su -c "chmod 755 /data/adb/loader/susfs_insmod"
-adb shell su -c "/data/adb/loader/susfs_insmod /data/adb/loader/susfs_guard_lkm.ko"
+adb shell su -c "/data/adb/loader/susfs_insmod -p /data/adb/loader/susfs_guard_lkm.ko"
 
 <span class="c"># 3. 卸载</span>
 adb shell su -c "rmmod susfs_guard_lkm"</code></pre>
             <div class="code-footnote">
               <span class="mini-dot"></span>
-              非 KernelSU 环境依靠 <code>susfs_insmod</code> 在用户态完成符号解析与载入。
+              非 KernelSU 环境依靠 <code>susfs_insmod</code> 在用户态完成符号解析与载入；<code>-p</code> 会在加载前探测 hook map（默认 100 轮），部分功能只有探测命中才会启用。
             </div>
           </div>
 
@@ -396,7 +396,7 @@ echo android15-6.6 &gt; /data/adb/modules/susfs_guard_lkm/kmi_override</code></p
             <span class="section-kicker">03 / COMPATIBILITY</span>
             <h2 id="kmi-title">Android 与 GKI<br><span class="text-gradient">版本对照表</span></h2>
           </div>
-          <p class="reveal">表中每一行对应一个内核模块，下载链接指向 v2.4.0-r6 的 GitHub Releases。模块 ZIP 会自动匹配版本。</p>
+          <p class="reveal">表中每一行对应一个内核模块，下载链接指向 v2.4.0-r7 的 GitHub Releases。模块 ZIP 会自动匹配版本。</p>
         </div>
 
         <div class="kmi-layout">
@@ -416,49 +416,49 @@ echo android15-6.6 &gt; /data/adb/modules/susfs_guard_lkm/kmi_override</code></p
                     <td><span class="android-cell"><span class="version-dot"></span>Android 12</span></td>
                     <td><code class="kmi-code">5.10</code></td>
                     <td><code class="kmi-code">android12-5.10</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android12-5.10.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android12-5.10.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                   <tr>
                     <td><span class="android-cell"><span class="version-dot"></span>Android 13</span></td>
                     <td><code class="kmi-code">5.10</code></td>
                     <td><code class="kmi-code">android13-5.10</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android13-5.10.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android13-5.10.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                   <tr>
                     <td><span class="android-cell"><span class="version-dot"></span>Android 13</span></td>
                     <td><code class="kmi-code">5.15</code></td>
                     <td><code class="kmi-code">android13-5.15</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android13-5.15.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android13-5.15.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                   <tr>
                     <td><span class="android-cell"><span class="version-dot"></span>Android 14</span></td>
                     <td><code class="kmi-code">5.15</code></td>
                     <td><code class="kmi-code">android14-5.15</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android14-5.15.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android14-5.15.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                   <tr>
                     <td><span class="android-cell"><span class="version-dot"></span>Android 14</span></td>
                     <td><code class="kmi-code">6.1</code></td>
                     <td><code class="kmi-code">android14-6.1</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android14-6.1.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android14-6.1.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                   <tr>
                     <td><span class="android-cell"><span class="version-dot"></span>Android 15</span></td>
                     <td><code class="kmi-code">6.6</code></td>
                     <td><code class="kmi-code">android15-6.6</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android15-6.6.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android15-6.6.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                   <tr>
                     <td><span class="android-cell"><span class="version-dot"></span>Android 16</span></td>
                     <td><code class="kmi-code">6.12</code></td>
                     <td><code class="kmi-code">android16-6.12</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android16-6.12.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android16-6.12.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                   <tr>
                     <td><span class="android-cell"><span class="version-dot"></span>Android 17</span></td>
                     <td><code class="kmi-code">6.18</code></td>
                     <td><code class="kmi-code">android17-6.18</code></td>
-                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r6/susfs_guard_lkm-android17-6.18.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
+                    <td class="download-cell"><a class="dl-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/download/v2.4.0-r7/susfs_guard_lkm-android17-6.18.ko">下载 .ko <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v7m0 0 2.5-2.5M7 9 4.5 6.5M2.5 12h9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a></td>
                   </tr>
                 </tbody>
               </table>
@@ -480,7 +480,7 @@ echo android15-6.6 &gt; /data/adb/modules/susfs_guard_lkm/kmi_override</code></p
               </div>
             </div>
 
-            <a class="side-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r6" target="_blank" rel="noopener noreferrer">
+            <a class="side-link" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r7" target="_blank" rel="noopener noreferrer">
               <span>
                 <strong>获取模块 ZIP</strong>
                 <small>安装时自动选择 .ko 文件</small>
@@ -597,11 +597,15 @@ echo android15-6.6 &gt; /data/adb/modules/susfs_guard_lkm/kmi_override</code></p
           </details>
           <details>
             <summary><span>非 KernelSU 设备可以用吗？</span><span class="faq-plus" aria-hidden="true"></span></summary>
-            <p>可以。Release 附带独立的 <code>susfs_insmod</code> 加载器，在 root 环境中直接载入 <code>.ko</code>。注意它仍然要求设备满足 Android 12+、arm64-v8a 与对应 GKI 版本。</p>
+            <p>可以。Release 附带独立的 <code>susfs_insmod</code> 加载器，在 root 环境中直接载入 <code>.ko</code>，建议加 <code>-p</code> 先探测 hook map。注意它仍然要求设备满足 Android 12+、arm64-v8a 与对应 GKI 版本。</p>
           </details>
           <details>
             <summary><span>刷入模块后没有 <code>/proc/susfs_*</code> 怎么办？</span><span class="faq-plus" aria-hidden="true"></span></summary>
             <p>先确认模块确实以 <code>expose_proc=1</code> 载入，并检查 <code>lsmod | grep susfs</code>。如果系统已有内置 SUSFS，模块会跳过加载；此时应由现有接口负责。模块本身不会创建规则。</p>
+          </details>
+          <details>
+            <summary><span>为什么部分功能不生效？</span><span class="faq-plus" aria-hidden="true"></span></summary>
+            <p>手动加载时，<code>susfs_insmod</code> 需要带 <code>-p</code> 先探测 hook map（默认 100 轮），未命中的 inline hook 不会启用。模块 ZIP 会在安装时自动预计算 map，后续 <code>-p</code> 加载直接复用，无需手动处理。</p>
           </details>
           <details>
             <summary><span>模块会写入内核分区吗？</span><span class="faq-plus" aria-hidden="true"></span></summary>
@@ -620,10 +624,10 @@ echo android15-6.6 &gt; /data/adb/modules/susfs_guard_lkm/kmi_override</code></p
         <div class="cta-grid" aria-hidden="true"></div>
         <span class="section-kicker">GITHUB RELEASES</span>
         <h2 id="cta-title">版本下载</h2>
-        <p>当前主推预发布版 v2.4.0-r6。模块文件、ZIP 包和各版本的更新说明都在 GitHub Releases。</p>
+        <p>当前主推预发布版 v2.4.0-r7。模块文件、ZIP 包和各版本的更新说明都在 GitHub Releases。</p>
         <div class="cta-actions">
-          <a class="btn btn-primary" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r6" target="_blank" rel="noopener noreferrer">
-            下载 v2.4.0-r6
+          <a class="btn btn-primary" href="https://github.com/inforcqb/susfs4ksu-for-lkm/releases/tag/v2.4.0-r7" target="_blank" rel="noopener noreferrer">
+            下载 v2.4.0-r7
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </a>
           <a class="btn btn-secondary" href="https://github.com/inforcqb/susfs4ksu-for-lkm" target="_blank" rel="noopener noreferrer">
