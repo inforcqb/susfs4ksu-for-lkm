@@ -36,6 +36,7 @@
 #include <linux/kprobes.h>
 #include <linux/uaccess.h>
 #include <linux/syscalls.h>
+#include <linux/fcntl.h>
 #include <linux/stat.h>
 #include <linux/compat.h>
 #include <linux/tracepoint.h>
@@ -1735,6 +1736,40 @@ static susfs_syscall_fn_t kstat_orig_compat_statx;
 static susfs_syscall_fn_t kstat_orig_compat_getdents64;
 static susfs_syscall_fn_t kstat_orig_compat_getdents;
 
+static inline bool kstat_enotdir_hidden(unsigned int nr, bool compat,
+					const unsigned long *a)
+{
+	int dfd;
+	const char __user *upath;
+
+	if (!compat) {
+		if (nr == __NR_newfstatat || nr == __NR_statx) {
+			dfd = (int)a[0];
+			upath = (const char __user *)a[1];
+		} else {
+			return false;
+		}
+	} else {
+		switch (nr) {
+		case COMPAT_FSTATAT64_NR:
+		case COMPAT_STATX_NR:
+			dfd = (int)a[0];
+			upath = (const char __user *)compat_ptr((u32)a[1]);
+			break;
+		case COMPAT_STAT64_NR:
+		case COMPAT_LSTAT64_NR:
+		case COMPAT_STAT_NR:
+		case COMPAT_LSTAT_NR:
+			dfd = AT_FDCWD;
+			upath = (const char __user *)compat_ptr((u32)a[0]);
+			break;
+		default:
+			return false;
+		}
+	}
+	return sus_path_enotdir_hidden_user(dfd, upath);
+}
+
 #define SUSFS_KSTAT_WRAPPER(fn, slot, nrval, combat)			\
 	static __nocfi long fn(const struct pt_regs *regs)		\
 	{								\
@@ -1749,6 +1784,9 @@ static susfs_syscall_fn_t kstat_orig_compat_getdents;
 		 * cast is what that difference costs, and nothing here writes regs. */	\
 		syscall_get_arguments(current, (struct pt_regs *)regs, a);	\
 		ret = orig(regs);					\
+		if (unlikely(ret == -ENOTDIR) &&			\
+		    kstat_enotdir_hidden(nrval, combat, a))		\
+			return -ENOENT;					\
 		out = ret;						\
 		susfs_kstat_post(nrval, combat, a, ret, &out);		\
 		return out;						\

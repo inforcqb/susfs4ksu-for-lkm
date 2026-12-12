@@ -290,7 +290,10 @@ long __nocfi susfs_path_lookupat_decide(unsigned long *saved)
 
 long __nocfi susfs_filename_lookup_decide(unsigned long *saved)
 {
-	long ret = (long)saved[20];
+	/* filename_lookup() returns 32-bit int in w0; on AArch64 a negative
+	 * errno like -ENOTDIR arrives zero-extended in x0 (0x00000000ffffffec),
+	 * so narrow through int before comparing against -ENOTDIR. */
+	int ret = (int)saved[20];
 
 	if (unlikely(ret == -ENOTDIR) &&
 	    READ_ONCE(targets[SUSFS_HOOK_TARGET_FILENAME_LOOKUP].nconsumers)) {
@@ -300,7 +303,7 @@ long __nocfi susfs_filename_lookup_decide(unsigned long *saved)
 		    sus_path_enotdir_hidden((int)saved[0], fname->name))
 			return -ENOENT;
 	}
-	return susfs_lookup_decide((struct path *)saved[3], ret,
+	return susfs_lookup_decide((struct path *)saved[3], (long)ret,
 				   SUSFS_HOOK_TARGET_FILENAME_LOOKUP);
 }
 
