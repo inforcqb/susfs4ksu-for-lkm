@@ -33,6 +33,7 @@
 #include "susfs_fp_hook.h"
 #include "susfs_kprobe.h"
 #include "susfs_log.h"
+#include "sus_path.h"
 #include "patch_memory.h"
 #include "lsm_hook.h"
 #include "hk.h"
@@ -263,7 +264,8 @@ susfs_lookup_decide(struct path *path, long ret,
 
 	/* Common case: no rule layer is armed, so the inline face costs the stub
 	 * call and nothing else. */
-	if (ret || !path || !path->dentry || !n)
+	if (ret || !path || !path->dentry || !n ||
+	    unlikely(sus_path_lookup_bypassed()))
 		return ret;
 	ctx.inode = d_inode(path->dentry);
 	ctx.path = path;
@@ -288,7 +290,17 @@ long __nocfi susfs_path_lookupat_decide(unsigned long *saved)
 
 long __nocfi susfs_filename_lookup_decide(unsigned long *saved)
 {
-	return susfs_lookup_decide((struct path *)saved[3], (long)saved[20],
+	long ret = (long)saved[20];
+
+	if (unlikely(ret == -ENOTDIR) &&
+	    READ_ONCE(targets[SUSFS_HOOK_TARGET_FILENAME_LOOKUP].nconsumers)) {
+		const struct filename *fname = (const struct filename *)saved[1];
+
+		if (fname && !IS_ERR(fname) && fname->name &&
+		    sus_path_enotdir_hidden((int)saved[0], fname->name))
+			return -ENOENT;
+	}
+	return susfs_lookup_decide((struct path *)saved[3], ret,
 				   SUSFS_HOOK_TARGET_FILENAME_LOOKUP);
 }
 
