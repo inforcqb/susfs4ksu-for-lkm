@@ -363,6 +363,16 @@ __nocfi long susfs_opath_post_fd(long ret)
  * an open that open_redirect's name layer took over - still shows up as "a wrapper ran".  That
  * counter is what tells a device bring-up apart "the entry is not reached at all" from "the entry is
  * reached and the O_PATH test says no". */
+static inline bool opath_enotdir_hidden(const struct pt_regs *regs,
+					int flags_reg)
+{
+	int dfd = (flags_reg == 1) ? AT_FDCWD : (int)regs->regs[0];
+	const char __user *upath = (const char __user *)
+		regs->regs[(flags_reg == 1) ? 0 : 1];
+
+	return sus_path_enotdir_hidden_user(dfd, upath);
+}
+
 #define SUSFS_OPATH_WRAPPER(fn, slot, flags_reg, kind)			\
 	static __nocfi long fn(const struct pt_regs *regs)		\
 	{								\
@@ -390,6 +400,9 @@ __nocfi long susfs_opath_post_fd(long ret)
 			}						\
 		}							\
 		ret = orig(regs);					\
+		if (unlikely(ret == -ENOTDIR) &&			\
+		    opath_enotdir_hidden(regs, (flags_reg)))		\
+			return -ENOENT;					\
 		if ((flags_reg) >= 0 && !(regs->regs[flags_reg] & O_PATH))	\
 			return ret;					\
 		return susfs_opath_post_fd(ret);			\

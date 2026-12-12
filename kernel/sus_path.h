@@ -44,4 +44,14 @@ bool sus_path_rules_present(void);
  * when only those exist. */
 bool sus_path_user_rules_present(void);
 
+/* Per-task reentrancy guard active while sus_path_enotdir_hidden() performs its own
+ * internal kern_path() probe, so lookup hooks neither recurse nor hide the probe result. */
+bool sus_path_lookup_bypassed(void);
+
+/* Check whether an -ENOTDIR failure (trailing slash on a hidden regular file, O_DIRECTORY /
+ * chdir on a hidden non-directory, or traversal through one) was caused by a path hidden from
+ * the current caller.  Returns true if the caller should receive -ENOENT instead. */
+bool sus_path_enotdir_hidden(int dfd, const char *name);
+bool sus_path_enotdir_hidden_user(int dfd, const char __user *uname);
+
 #endif /* __SUS_PATH_H */
