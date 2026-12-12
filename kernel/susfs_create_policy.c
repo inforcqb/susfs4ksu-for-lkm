@@ -90,28 +90,28 @@ int susfs_create_mkdirat_commit(int dfd, const char __user *path, umode_t mode,
 	return rc;
 }
 
-bool susfs_create_name_hidden(int dfd, const char __user *path,
-			      enum susfs_create_kind kind, bool link_old)
+int susfs_create_name_hidden(int dfd, const char __user *path,
+			     enum susfs_create_kind kind, bool link_old)
 {
 	struct susfs_create_view v;
 	struct susfs_create_decision d;
 	struct susfs_create_op *op;
-	bool hidden = false;
+	int err = 0;
 	int rc;
 
 	if (!sus_path_user_rules_present())
-		return false;
+		return 0;
 
 	op = susfs_create_vfs_begin(dfd, path, &rc);
 	if (!op)
-		return false;
+		return 0;
 
 	memset(&v, 0, sizeof(v));
 	if (!susfs_create_vfs_is_name(op)) {
 		rc = susfs_create_vfs_status(op, &v);	/* NOT_NAME */
 		goto out;
 	}
-	rc = susfs_create_vfs_lock(op);
+	rc = susfs_create_vfs_lookup(op);
 	if (rc)
 		goto out;
 	rc = susfs_create_vfs_status(op, &v);
@@ -126,13 +126,20 @@ bool susfs_create_name_hidden(int dfd, const char __user *path,
 	rc = create_view_decide(&v, &d);
 	if (rc)
 		goto out;
-	if (d.need_parent_permission)
-		susfs_create_vfs_parent_permission_op(op);
+	if (d.need_parent_permission) {
+		int perm_rc = susfs_create_vfs_parent_permission_op(op);
 
-	hidden = d.action == SUSFS_CREATE_HIDE ||
-		 d.action == SUSFS_CREATE_HIDE_OLD ||
-		 d.action == SUSFS_CREATE_HIDE_NEW;
+		if (perm_rc == -EROFS &&
+		    (d.action == SUSFS_CREATE_HIDE ||
+		     d.action == SUSFS_CREATE_HIDE_NEW))
+			d.err = -EROFS;
+	}
+
+	if (d.action == SUSFS_CREATE_HIDE ||
+	    d.action == SUSFS_CREATE_HIDE_OLD ||
+	    d.action == SUSFS_CREATE_HIDE_NEW)
+		err = d.err ? d.err : -EACCES;
 out:
 	susfs_create_vfs_end(op);
-	return hidden;
+	return err;
 }

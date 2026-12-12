@@ -10,8 +10,10 @@
 #define __SUSFS_CREATE_VIEW_H
 
 #ifdef __KERNEL__
+#include <linux/errno.h>
 #include <linux/types.h>
 #else
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -58,6 +60,7 @@ struct susfs_create_view {
 	char name[SUSFS_CREATE_NAME_MAX];
 	char path[SUSFS_CREATE_PATH_MAX];
 	bool link_old;
+	bool parent_ro;
 
 	uid_t caller_uid;
 	bool caller_is_app;
@@ -75,6 +78,7 @@ struct susfs_create_view {
 struct susfs_create_decision {
 	enum susfs_create_action action;
 	bool need_parent_permission;
+	int err;
 };
 
 static inline struct susfs_create_decision
@@ -83,6 +87,7 @@ susfs_create_decide_core(const struct susfs_create_view *v)
 	struct susfs_create_decision d = {
 		.action = SUSFS_CREATE_ERROR,
 		.need_parent_permission = false,
+		.err = 0,
 	};
 
 	if (!v)
@@ -101,8 +106,10 @@ susfs_create_decide_core(const struct susfs_create_view *v)
 				hidden = !v->control_visible;
 			else if (v->ordinary_rule)
 				hidden = !v->hide_from_apps || v->caller_is_app;
-			if (hidden)
+			if (hidden) {
 				d.action = SUSFS_CREATE_HIDE;
+				d.err = v->parent_ro ? -EROFS : -EACCES;
+			}
 		}
 		return d;
 	case SUSFS_CREATE_ST_NOT_NAME:
@@ -142,10 +149,16 @@ susfs_create_decide_core(const struct susfs_create_view *v)
 	}
 
 	if (v->kind == SUSFS_CREATE_VIEW_LINKAT) {
-		d.action = v->link_old ? SUSFS_CREATE_HIDE_OLD
-				       : SUSFS_CREATE_HIDE_NEW;
+		if (v->link_old) {
+			d.action = SUSFS_CREATE_HIDE_OLD;
+			d.err = -ENOENT;
+		} else {
+			d.action = SUSFS_CREATE_HIDE_NEW;
+			d.err = v->parent_ro ? -EROFS : -EACCES;
+		}
 	} else {
 		d.action = SUSFS_CREATE_HIDE;
+		d.err = v->parent_ro ? -EROFS : -EACCES;
 	}
 	d.need_parent_permission = true;
 	return d;
