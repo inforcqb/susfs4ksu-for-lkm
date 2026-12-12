@@ -38,6 +38,7 @@
 #include <linux/spinlock.h>
 #include <linux/namei.h>
 #include <linux/fs.h>
+#include <linux/mount.h>
 #include <linux/file.h>
 #include <linux/fcntl.h>
 #include <linux/preempt.h>
@@ -54,6 +55,11 @@
 #include <linux/proc_fs.h>	/* proc_create() for /proc/susfs_path */
 #include <linux/seq_file.h>	/* single_open()/seq_write() for the same node */
 #include <linux/version.h>	/* LINUX_VERSION_CODE: the setxattr hook's first argument */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+#include <linux/mnt_idmapping.h>
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+#include <linux/user_namespace.h>
+#endif
 #include "susfs_abi.h"
 #include "susfs_log.h"
 #include "sus_path_match.h"
@@ -1648,6 +1654,157 @@ bool sus_path_enotdir_hidden_user(int dfd, const char __user *uname)
     hidden = sus_path_enotdir_hidden(dfd, kbuf);
     kfree(kbuf);
     return hidden;
+}
+
+static int sus_path_parent_write_perm(struct inode *dir)
+{
+    if (!dir)
+        return -EACCES;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+    return inode_permission(&nop_mnt_idmap, dir, MAY_WRITE | MAY_EXEC);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
+    return inode_permission(&init_user_ns, dir, MAY_WRITE | MAY_EXEC);
+#else
+    return inode_permission(dir, MAY_WRITE | MAY_EXEC);
+#endif
+}
+
+long sus_path_open_err(int dfd, const char *name, bool has_creat, long orig_err)
+{
+    char *probe;
+    const char *parent_str, *last;
+    struct path tmp, parent;
+    ssize_t slen;
+    size_t len;
+    int slot, rc, prc;
+    long res = 0;
+    bool trailing_slash;
+
+    if (!name || !name[0] || !enotdir_caller_eligible())
+        return 0;
+
+    if (orig_err == -ENOTDIR)
+        return sus_path_enotdir_hidden(dfd, name) ? -ENOENT : 0;
+
+    probe = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!probe)
+        return 0;
+
+    slen = strscpy(probe, name, PATH_MAX);
+    if (slen <= 0)
+        goto out_free;
+    len = (size_t)slen;
+
+    if (probe[0] != '/' && dfd != AT_FDCWD) {
+        if (!enotdir_prepend_dfd(dfd, probe, PATH_MAX))
+            goto out_free;
+        len = strlen(probe);
+    }
+
+    trailing_slash = (len > 1 && probe[len - 1] == '/');
+    if (trailing_slash) {
+        if (orig_err != -EISDIR || has_creat)
+            goto out_free;
+        while (len > 1 && probe[len - 1] == '/')
+            probe[--len] = '\0';
+    }
+
+    last = strrchr(probe, '/');
+    last = last ? (last + 1) : probe;
+    if (!last[0] || !strcmp(last, ".") || !strcmp(last, ".."))
+        goto out_free;
+
+    slot = enotdir_bypass_enter();
+    if (slot < 0)
+        goto out_free;
+
+    rc = kern_path(probe, 0, &tmp);
+    if (rc != 0) {
+        enotdir_bypass_leave(slot);
+        goto out_free;
+    }
+
+    if (!sus_path_path_hidden(&tmp)) {
+        enotdir_bypass_leave(slot);
+        path_put(&tmp);
+        goto out_free;
+    }
+
+    if (!has_creat) {
+        enotdir_bypass_leave(slot);
+        path_put(&tmp);
+        res = -ENOENT;
+        goto out_free;
+    }
+
+    {
+        char *slash = strrchr(probe, '/');
+
+        if (!slash) {
+            parent_str = ".";
+        } else if (slash == probe) {
+            parent_str = "/";
+        } else {
+            *slash = '\0';
+            len = (size_t)(slash - probe);
+            while (len > 1 && probe[len - 1] == '/')
+                probe[--len] = '\0';
+            parent_str = probe;
+        }
+    }
+
+    prc = kern_path(parent_str, LOOKUP_FOLLOW, &parent);
+    enotdir_bypass_leave(slot);
+    path_put(&tmp);
+
+    if (prc != 0) {
+        res = -ENOENT;
+        goto out_free;
+    }
+
+    if (sus_path_path_hidden(&parent)) {
+        res = -ENOENT;
+    } else {
+        struct inode *parent_inode = d_inode(parent.dentry);
+
+        if (__mnt_is_readonly(parent.mnt) ||
+            (parent_inode && sb_rdonly(parent_inode->i_sb))) {
+            res = -EROFS;
+        } else {
+            int perm = sus_path_parent_write_perm(parent_inode);
+
+            res = perm ? perm : -EACCES;
+        }
+    }
+    path_put(&parent);
+
+out_free:
+    kfree(probe);
+    return res;
+}
+
+long sus_path_open_err_user(int dfd, const char __user *uname, bool has_creat,
+                            long orig_err)
+{
+    char *kbuf;
+    long n, res;
+
+    if (!uname || !enotdir_caller_eligible())
+        return 0;
+
+    kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!kbuf)
+        return 0;
+
+    n = strncpy_from_user(kbuf, uname, PATH_MAX);
+    if (n <= 0 || n >= PATH_MAX) {
+        kfree(kbuf);
+        return 0;
+    }
+    kbuf[n] = '\0';
+    res = sus_path_open_err(dfd, kbuf, has_creat, orig_err);
+    kfree(kbuf);
+    return res;
 }
 
 /* Answer readlinkat here, before vfs_readlink() and SELinux's EACCES. */
