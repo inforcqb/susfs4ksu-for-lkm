@@ -15,6 +15,13 @@
  *   STUB_DENY      DENY_W0 (return the decision's value) | DENY_IMM (return a constant)
  *   STUB_DENY_IMM  constant for DENY_IMM
  *
+ * Decision contract (the template and the hand-written susfs_lookup_stub.S must agree):
+ *   - ENTRY: the decision runs before the body with the saved arguments; 0 restores them
+ *     and jumps into the trampoline, non-zero denies and the stub returns the decision's
+ *     value (DENY_W0) or STUB_DENY_IMM.
+ *   - RET: the body already ran; saved[20] holds its return value, and the decision's
+ *     return value becomes the caller's.  The stub never reloads saved[20] afterwards.
+ *
  * Layout: xN is always saved at offset N*8 (x30 at 152), so a template never changes the
  * offsets; the entry window is 160 bytes, the ret window 176 (the extra 16 hold the
  * original return value at 160).  Only the number of instructions varies with the set.
@@ -193,10 +200,14 @@ DENY_LABEL:
 	ldr	x16, =STUB_TRAMP
 	ldr	x16, [x16]
 	blr	x16
+	/* The decision runs over the saved window with the original return value in
+	 * saved[20], and its own return value is what the caller gets: this is the same
+	 * contract as the hand-written stubs in susfs_lookup_stub.S, so one decide works
+	 * with either stub.  Do not reload saved[20] here: that would silently discard
+	 * the rewrite and make the ret hook a pass-through. */
 	str	x0, [sp, #160]
 	mov	x0, sp
 	bl	STUB_DECIDE
-	ldr	x0, [sp, #160]
 	ldr	x30, [sp, #152]
 	add	sp, sp, #176
 	ret

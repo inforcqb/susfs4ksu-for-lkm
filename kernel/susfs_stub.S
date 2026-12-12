@@ -7,6 +7,11 @@
  * expands only the stores/loads the template declares, so each hook pays exactly for the
  * registers it declared and the runtime never tests a bitmap.
  *
+ * RET stubs hand the decision the original return value in saved[20] and return the
+ * decision's value to the caller - the same contract as the hand-written stubs in
+ * susfs_lookup_stub.S.  A decide that returns the unchanged value is therefore a
+ * pass-through, and one that returns a replacement rewrites the result.
+ *
  * This file emits the new-generation symbols (*_stub_<hook>); the call sites still use
  * the old per-hook .S files until they are switched over.
  */

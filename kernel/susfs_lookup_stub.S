@@ -1,4 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Return-hook stubs: run the original body first, store its return value in saved[20],
+ * then let the C decide return the value the caller receives.  The decide's return value
+ * is the contract (the same one susfs_stub_impl.inc's RET branch implements); saved[20]
+ * is the input, not the output, so a stub must not reload it after the decide returns.
+ */
 
 	.macro	SUSFS_SAVE_ARGS
 	sub	sp, sp, #176
