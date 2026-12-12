@@ -69,6 +69,7 @@ enum susfs_hook_target {
 	SUSFS_HOOK_TARGET_M_SHOW,		/* modules::m_show, stub form */
 	SUSFS_HOOK_TARGET_PATH_LOOKUPAT,	/* fs/namei.c path_lookupat */
 	SUSFS_HOOK_TARGET_FILENAME_LOOKUP,	/* fs/namei.c filename_lookup */
+	SUSFS_HOOK_TARGET_PROC_FD_LINK,		/* fs/proc/fd.c proc_fd_link */
 	SUSFS_HOOK_TARGET_COUNT
 };
 
