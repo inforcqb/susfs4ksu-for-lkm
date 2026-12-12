@@ -190,16 +190,16 @@ static __nocfi noinline void create_putname(struct filename *name)
 	create_putname_fn(name);
 }
 
-void susfs_create_vfs_parent_permission(struct inode *dir)
+static int susfs_create_vfs_parent_permission(struct inode *dir)
 {
 	if (!dir)
-		return;
+		return 0;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
-	(void)inode_permission(&nop_mnt_idmap, dir, MAY_WRITE | MAY_EXEC);
+	return inode_permission(&nop_mnt_idmap, dir, MAY_WRITE | MAY_EXEC);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
-	(void)inode_permission(&init_user_ns, dir, MAY_WRITE | MAY_EXEC);
+	return inode_permission(&init_user_ns, dir, MAY_WRITE | MAY_EXEC);
 #else
-	(void)inode_permission(dir, MAY_WRITE | MAY_EXEC);
+	return inode_permission(dir, MAY_WRITE | MAY_EXEC);
 #endif
 }
 
@@ -223,6 +223,7 @@ struct susfs_create_op {
 	enum susfs_create_op_state state;
 	int err;
 	bool parent_held;
+	bool parent_ro;
 	bool write_held;
 	bool lock_held;
 	bool dentry_held;
@@ -329,7 +330,7 @@ bool susfs_create_vfs_is_name(struct susfs_create_op *op)
 	return op && op->state == CREATE_OP_PARENTAT;
 }
 
-int susfs_create_vfs_lock(struct susfs_create_op *op)
+static int create_vfs_lock_common(struct susfs_create_op *op, bool want_write)
 {
 	int rc;
 
@@ -346,12 +347,22 @@ int susfs_create_vfs_lock(struct susfs_create_op *op)
 	}
 
 	rc = mnt_want_write(op->parent.mnt);
-	if (rc) {
+	if (rc == 0) {
+		op->parent_ro = false;
+		if (want_write)
+			op->write_held = true;
+		else
+			mnt_drop_write(op->parent.mnt);
+	} else if (!want_write && rc == -EROFS) {
+		/* Read-only mount or superblock: lookup still needs to inspect the
+		 * dentry so hidden names answer -EROFS instead of falling through
+		 * to filename_create()'s pre-write -EEXIST check. */
+		op->parent_ro = true;
+	} else {
 		op->err = rc;
 		op->state = CREATE_OP_ERROR;
 		return rc;
 	}
-	op->write_held = true;
 
 	inode_lock_nested(d_inode(op->parent.dentry), I_MUTEX_PARENT);
 	op->lock_held = true;
@@ -370,6 +381,16 @@ int susfs_create_vfs_lock(struct susfs_create_op *op)
 	return 0;
 }
 
+int susfs_create_vfs_lock(struct susfs_create_op *op)
+{
+	return create_vfs_lock_common(op, true);
+}
+
+int susfs_create_vfs_lookup(struct susfs_create_op *op)
+{
+	return create_vfs_lock_common(op, false);
+}
+
 int susfs_create_vfs_status(struct susfs_create_op *op,
 			    struct susfs_create_view *view)
 {
@@ -384,14 +405,23 @@ int susfs_create_vfs_status(struct susfs_create_op *op,
 	}
 	if (op->state != CREATE_OP_LOCKED)
 		return op->err ? op->err : 0;
-	if (!d_is_positive(op->dentry))
+	if (!d_is_positive(op->dentry)) {
+		memset(view, 0, sizeof(*view));
+		view->state = SUSFS_CREATE_ST_ABSENT;
+		view->parent_ro = op->parent_ro;
 		return 0;
+	}
 
 	inode = d_inode(op->dentry);
-	if (!inode)
+	if (!inode) {
+		memset(view, 0, sizeof(*view));
+		view->state = SUSFS_CREATE_ST_ABSENT;
+		view->parent_ro = op->parent_ro;
 		return 0;
+	}
 	memset(view, 0, sizeof(*view));
 	view->state = SUSFS_CREATE_ST_EXISTS;
+	view->parent_ro = op->parent_ro;
 	view->ino = inode->i_ino;
 	view->s_dev = inode->i_sb->s_dev;
 	view->i_uid = inode->i_uid.val;
@@ -400,11 +430,11 @@ int susfs_create_vfs_status(struct susfs_create_op *op,
 	return 1;
 }
 
-void susfs_create_vfs_parent_permission_op(struct susfs_create_op *op)
+int susfs_create_vfs_parent_permission_op(struct susfs_create_op *op)
 {
 	if (!op || !op->parent_held)
-		return;
-	susfs_create_vfs_parent_permission(d_inode(op->parent.dentry));
+		return 0;
+	return susfs_create_vfs_parent_permission(d_inode(op->parent.dentry));
 }
 
 static __nocfi noinline char *create_d_path(const struct path *path, char *buf,
