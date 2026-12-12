@@ -141,6 +141,32 @@
 #undef STUB_TRAMP
 #undef STUB_SAVE
 
+#define STUB_NAME	susfs_stub_map_files_get_link
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_map_files_get_link_decide
+#define STUB_TRAMP	susfs_stub_map_files_get_link_tramp
+/* the decide reads the output struct path * at saved[1] (x1) */
+#define STUB_SAVE	HK_SAVE_MIN2
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
+#define STUB_NAME	susfs_stub_proc_fd_link
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_proc_fd_link_decide
+#define STUB_TRAMP	susfs_stub_proc_fd_link_tramp
+/* the decide reads the output struct path * at saved[1] (x1) */
+#define STUB_SAVE	HK_SAVE_MIN2
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
 /* ---- self-test target: a module-local function, used by susfs_stub_selftest ---- */
 
 #define STUB_NAME	susfs_stub_test

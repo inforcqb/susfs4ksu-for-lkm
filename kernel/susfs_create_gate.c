@@ -42,7 +42,7 @@
 #include "susfs_create_data.h"
 #include "susfs_create_policy.h"
 #include "susfs_create_vfs.h"
-#include "susfs_create_vfs.h"
+#include "sus_path.h"
 #include "susfs_log.h"
 
 /* The AArch32 table numbers (arch/arm/tools/syscall.tbl); the native ones come
@@ -52,6 +52,8 @@
 #define COMPAT_MKDIRAT_NR	323
 #define COMPAT_SYMLINKAT_NR	331
 #define COMPAT_LINKAT_NR	330
+#define COMPAT_UNLINKAT_NR	328
+#define COMPAT_RENAMEAT2_NR	382
 
 static susfs_syscall_fn_t create_orig(enum susfs_create_syscall id)
 {
@@ -63,6 +65,15 @@ static susfs_syscall_fn_t create_orig_compat(enum susfs_create_syscall id)
 	return READ_ONCE(*susfs_create_orig_compat_slot(id));
 }
 
+static inline long create_post_enotdir(long ret, int dfd,
+				       const char __user *upath)
+{
+	if (unlikely(ret == -ENOTDIR) &&
+	    sus_path_enotdir_hidden_user(dfd, upath))
+		return -ENOENT;
+	return ret;
+}
+
 static __nocfi noinline long create_wrap_mkdirat(const struct pt_regs *regs)
 {
 	susfs_syscall_fn_t orig = create_orig(SUSFS_CREATE_MKDIRAT);
@@ -71,10 +82,11 @@ static __nocfi noinline long create_wrap_mkdirat(const struct pt_regs *regs)
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[0],
-				     (const char __user *)regs->regs[1],
-				     SUSFS_CREATE_VIEW_MKDIRAT, false))
-		return -EACCES;
+	ret = susfs_create_name_hidden((int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_MKDIRAT, false);
+	if (ret < 0)
+		return ret;
 	if (susfs_create_commit_enabled()) {
 		ret = susfs_create_mkdirat_commit((int)regs->regs[0],
 						  (const char __user *)regs->regs[1],
@@ -82,30 +94,41 @@ static __nocfi noinline long create_wrap_mkdirat(const struct pt_regs *regs)
 		if (handled)
 			return ret;
 	}
-	return orig(regs);
+	return create_post_enotdir(orig(regs), (int)regs->regs[0],
+				   (const char __user *)regs->regs[1]);
 }
 
 static __nocfi noinline long create_wrap_mknodat(const struct pt_regs *regs)
 {
 	susfs_syscall_fn_t orig = create_orig(SUSFS_CREATE_MKNODAT);
+	long ret;
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[0], (const char __user *)regs->regs[1], SUSFS_CREATE_VIEW_MKNODAT, false))
-		return -EACCES;
-	return orig(regs);
+	ret = susfs_create_name_hidden((int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_MKNODAT, false);
+	if (ret < 0)
+		return ret;
+	return create_post_enotdir(orig(regs), (int)regs->regs[0],
+				   (const char __user *)regs->regs[1]);
 }
 
 static __nocfi noinline long create_wrap_symlinkat(const struct pt_regs *regs)
 {
 	/* symlinkat(oldname, newdfd, newname): the path created is regs[2]. */
 	susfs_syscall_fn_t orig = create_orig(SUSFS_CREATE_SYMLINKAT);
+	long ret;
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[1], (const char __user *)regs->regs[2], SUSFS_CREATE_VIEW_SYMLINKAT, false))
-		return -EACCES;
-	return orig(regs);
+	ret = susfs_create_name_hidden((int)regs->regs[1],
+				       (const char __user *)regs->regs[2],
+				       SUSFS_CREATE_VIEW_SYMLINKAT, false);
+	if (ret < 0)
+		return ret;
+	return create_post_enotdir(orig(regs), (int)regs->regs[1],
+				   (const char __user *)regs->regs[2]);
 }
 
 static __nocfi noinline long create_wrap_linkat(const struct pt_regs *regs)
@@ -114,14 +137,28 @@ static __nocfi noinline long create_wrap_linkat(const struct pt_regs *regs)
 	 * absent old name answers ENOENT; a hidden old name must not let a caller
 	 * link the hidden inode out under a visible name. */
 	susfs_syscall_fn_t orig = create_orig(SUSFS_CREATE_LINKAT);
+	long ret;
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[0], (const char __user *)regs->regs[1], SUSFS_CREATE_VIEW_LINKAT, true))
+	ret = susfs_create_name_hidden((int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_LINKAT, true);
+	if (ret < 0)
+		return ret;
+	ret = susfs_create_name_hidden((int)regs->regs[2],
+				       (const char __user *)regs->regs[3],
+				       SUSFS_CREATE_VIEW_LINKAT, false);
+	if (ret < 0)
+		return ret;
+	ret = orig(regs);
+	if (unlikely(ret == -ENOTDIR) &&
+	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
+					  (const char __user *)regs->regs[1]) ||
+	     sus_path_enotdir_hidden_user((int)regs->regs[2],
+					  (const char __user *)regs->regs[3])))
 		return -ENOENT;
-	if (susfs_create_name_hidden((int)regs->regs[2], (const char __user *)regs->regs[3], SUSFS_CREATE_VIEW_LINKAT, false))
-		return -EACCES;
-	return orig(regs);
+	return ret;
 }
 
 static __nocfi noinline long create_wrap_compat_mkdirat(const struct pt_regs *regs)
@@ -132,10 +169,11 @@ static __nocfi noinline long create_wrap_compat_mkdirat(const struct pt_regs *re
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[0],
-				     (const char __user *)regs->regs[1],
-				     SUSFS_CREATE_VIEW_MKDIRAT, false))
-		return -EACCES;
+	ret = susfs_create_name_hidden((int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_MKDIRAT, false);
+	if (ret < 0)
+		return ret;
 	if (susfs_create_commit_enabled()) {
 		ret = susfs_create_mkdirat_commit((int)regs->regs[0],
 						  (const char __user *)regs->regs[1],
@@ -143,42 +181,121 @@ static __nocfi noinline long create_wrap_compat_mkdirat(const struct pt_regs *re
 		if (handled)
 			return ret;
 	}
-	return orig(regs);
+	return create_post_enotdir(orig(regs), (int)regs->regs[0],
+				   (const char __user *)regs->regs[1]);
 }
 
 static __nocfi noinline long create_wrap_compat_mknodat(const struct pt_regs *regs)
 {
 	susfs_syscall_fn_t orig = create_orig_compat(SUSFS_CREATE_MKNODAT);
+	long ret;
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[0], (const char __user *)regs->regs[1], SUSFS_CREATE_VIEW_MKNODAT, false))
-		return -EACCES;
-	return orig(regs);
+	ret = susfs_create_name_hidden((int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_MKNODAT, false);
+	if (ret < 0)
+		return ret;
+	return create_post_enotdir(orig(regs), (int)regs->regs[0],
+				   (const char __user *)regs->regs[1]);
 }
 
 static __nocfi noinline long create_wrap_compat_symlinkat(const struct pt_regs *regs)
 {
 	susfs_syscall_fn_t orig = create_orig_compat(SUSFS_CREATE_SYMLINKAT);
+	long ret;
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[1], (const char __user *)regs->regs[2], SUSFS_CREATE_VIEW_SYMLINKAT, false))
-		return -EACCES;
-	return orig(regs);
+	ret = susfs_create_name_hidden((int)regs->regs[1],
+				       (const char __user *)regs->regs[2],
+				       SUSFS_CREATE_VIEW_SYMLINKAT, false);
+	if (ret < 0)
+		return ret;
+	return create_post_enotdir(orig(regs), (int)regs->regs[1],
+				   (const char __user *)regs->regs[2]);
 }
 
 static __nocfi noinline long create_wrap_compat_linkat(const struct pt_regs *regs)
 {
 	susfs_syscall_fn_t orig = create_orig_compat(SUSFS_CREATE_LINKAT);
+	long ret;
 
 	if (!orig)
 		return -ENOSYS;
-	if (susfs_create_name_hidden((int)regs->regs[0], (const char __user *)regs->regs[1], SUSFS_CREATE_VIEW_LINKAT, true))
+	ret = susfs_create_name_hidden((int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_LINKAT, true);
+	if (ret < 0)
+		return ret;
+	ret = susfs_create_name_hidden((int)regs->regs[2],
+				       (const char __user *)regs->regs[3],
+				       SUSFS_CREATE_VIEW_LINKAT, false);
+	if (ret < 0)
+		return ret;
+	ret = orig(regs);
+	if (unlikely(ret == -ENOTDIR) &&
+	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
+					  (const char __user *)regs->regs[1]) ||
+	     sus_path_enotdir_hidden_user((int)regs->regs[2],
+					  (const char __user *)regs->regs[3])))
 		return -ENOENT;
-	if (susfs_create_name_hidden((int)regs->regs[2], (const char __user *)regs->regs[3], SUSFS_CREATE_VIEW_LINKAT, false))
-		return -EACCES;
-	return orig(regs);
+	return ret;
+}
+
+static __nocfi noinline long create_wrap_unlinkat(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = create_orig(SUSFS_CREATE_UNLINKAT);
+
+	if (!orig)
+		return -ENOSYS;
+	return create_post_enotdir(orig(regs), (int)regs->regs[0],
+				   (const char __user *)regs->regs[1]);
+}
+
+static __nocfi noinline long create_wrap_compat_unlinkat(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = create_orig_compat(SUSFS_CREATE_UNLINKAT);
+
+	if (!orig)
+		return -ENOSYS;
+	return create_post_enotdir(orig(regs), (int)regs->regs[0],
+				   (const char __user *)regs->regs[1]);
+}
+
+static __nocfi noinline long create_wrap_renameat2(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = create_orig(SUSFS_CREATE_RENAMEAT2);
+	long ret;
+
+	if (!orig)
+		return -ENOSYS;
+	ret = orig(regs);
+	if (unlikely(ret == -ENOTDIR) &&
+	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
+					  (const char __user *)regs->regs[1]) ||
+	     sus_path_enotdir_hidden_user((int)regs->regs[2],
+					  (const char __user *)regs->regs[3])))
+		return -ENOENT;
+	return ret;
+}
+
+static __nocfi noinline long create_wrap_compat_renameat2(const struct pt_regs *regs)
+{
+	susfs_syscall_fn_t orig = create_orig_compat(SUSFS_CREATE_RENAMEAT2);
+	long ret;
+
+	if (!orig)
+		return -ENOSYS;
+	ret = orig(regs);
+	if (unlikely(ret == -ENOTDIR) &&
+	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
+					  (const char __user *)regs->regs[1]) ||
+	     sus_path_enotdir_hidden_user((int)regs->regs[2],
+					  (const char __user *)regs->regs[3])))
+		return -ENOENT;
+	return ret;
 }
 
 static struct susfs_fp_hook create_hooks[] = {
@@ -194,6 +311,12 @@ static struct susfs_fp_hook create_hooks[] = {
 	{ .nr = __NR_linkat, .nr_compat = COMPAT_LINKAT_NR,
 	  .name = "create/linkat", .sym = "__arm64_sys_linkat",
 	  .wrapper = create_wrap_linkat, .wrapper_compat = create_wrap_compat_linkat },
+	{ .nr = __NR_unlinkat, .nr_compat = COMPAT_UNLINKAT_NR,
+	  .name = "create/unlinkat", .sym = "__arm64_sys_unlinkat",
+	  .wrapper = create_wrap_unlinkat, .wrapper_compat = create_wrap_compat_unlinkat },
+	{ .nr = __NR_renameat2, .nr_compat = COMPAT_RENAMEAT2_NR,
+	  .name = "create/renameat2", .sym = "__arm64_sys_renameat2",
+	  .wrapper = create_wrap_renameat2, .wrapper_compat = create_wrap_compat_renameat2 },
 };
 
 static struct susfs_hook create_reg[ARRAY_SIZE(create_hooks)];

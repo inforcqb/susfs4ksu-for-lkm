@@ -99,13 +99,39 @@ int main(void)
 	d = susfs_create_decide_core(&v);
 	assert(d.action == SUSFS_CREATE_HIDE);
 	assert(d.need_parent_permission);
+	assert(d.err == -EACCES);
 
+	v = base_view(SUSFS_CREATE_ST_EXISTS);
+	v.parent_ro = true;
+	d = susfs_create_decide_core(&v);
+	assert(d.action == SUSFS_CREATE_HIDE);
+	assert(d.err == -EROFS);
+
+	v = base_view(SUSFS_CREATE_ST_ABSENT);
+	v.pending = true;
+	v.parent_ro = true;
+	d = susfs_create_decide_core(&v);
+	assert(d.action == SUSFS_CREATE_HIDE);
+	assert(d.err == -EROFS);
+
+	v = base_view(SUSFS_CREATE_ST_EXISTS);
 	v.kind = SUSFS_CREATE_VIEW_LINKAT;
 	v.link_old = true;
-	assert(susfs_create_decide_core(&v).action == SUSFS_CREATE_HIDE_OLD);
+	v.parent_ro = true;
+	d = susfs_create_decide_core(&v);
+	assert(d.action == SUSFS_CREATE_HIDE_OLD);
+	assert(d.err == -ENOENT);
 
 	v.link_old = false;
-	assert(susfs_create_decide_core(&v).action == SUSFS_CREATE_HIDE_NEW);
+	v.parent_ro = false;
+	d = susfs_create_decide_core(&v);
+	assert(d.action == SUSFS_CREATE_HIDE_NEW);
+	assert(d.err == -EACCES);
+
+	v.parent_ro = true;
+	d = susfs_create_decide_core(&v);
+	assert(d.action == SUSFS_CREATE_HIDE_NEW);
+	assert(d.err == -EROFS);
 
 	puts("susfs_create_view: ok");
 	return 0;
