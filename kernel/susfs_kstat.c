@@ -2290,6 +2290,12 @@ int susfs_kstat_init(void)
 	int rc;
 	int i;
 
+	/* perf_off bit: leave the stat-family table entries unarmed (debug attribution). */
+	if (susfs_perf_off & SUSFS_PERF_OFF_KSTAT) {
+		SUSFS_LOGI("kstat: perf_off set - the stat family stays unarmed\n");
+		return 0;
+	}
+
 	/* The entries are armed UNCONDITIONALLY, and that is not cosmetic: the supercall interface
 	 * (CMD_SUSFS_ADD_SUS_KSTAT) can install rules with no /proc node at all, so skipping
 	 * registration when expose_proc=0 silently turned the whole feature into a no-op - rules

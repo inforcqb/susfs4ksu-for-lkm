@@ -2928,25 +2928,30 @@ int sus_path_init(void)
      * when no inline face is available at all.  Every face answers ENOENT
      * for a hidden inode. */
     if (vfs_inline) {
-        sus_path_lookup_file_hooked =
-            !susfs_hook_register_assign(&sus_path_lookup_file,
-                                        SUSFS_HOOK_BACKEND_INLINE);
+        /* perf_off is the debug-only attribution knob (susfs_main_data.h): a bit keeps
+         * that face unregistered so one build can measure each face separately. */
+        if (!(susfs_perf_off & SUSFS_PERF_OFF_FILENAME_LOOKUP))
+            sus_path_lookup_file_hooked =
+                !susfs_hook_register_assign(&sus_path_lookup_file,
+                                            SUSFS_HOOK_BACKEND_INLINE);
         if (sus_path_lookup_file_hooked)
             SUSFS_LOGI("sus_path: filename_lookup answered at the VFS layer (inline)\n");
 
-        sus_path_lookup_hooked =
-            !susfs_hook_register_assign(&sus_path_lookup_vfs,
-                                        SUSFS_HOOK_BACKEND_INLINE);
+        if (!(susfs_perf_off & SUSFS_PERF_OFF_PATH_LOOKUPAT))
+            sus_path_lookup_hooked =
+                !susfs_hook_register_assign(&sus_path_lookup_vfs,
+                                            SUSFS_HOOK_BACKEND_INLINE);
         if (sus_path_lookup_hooked)
             SUSFS_LOGI("sus_path: path_lookupat answered at the VFS layer (inline)\n");
 
-        sus_path_openat_hooked =
-            !susfs_hook_register_assign(&sus_path_openat_vfs,
-                                        SUSFS_HOOK_BACKEND_INLINE);
+        if (!(susfs_perf_off & SUSFS_PERF_OFF_PATH_OPENAT))
+            sus_path_openat_hooked =
+                !susfs_hook_register_assign(&sus_path_openat_vfs,
+                                            SUSFS_HOOK_BACKEND_INLINE);
         if (sus_path_openat_hooked)
             SUSFS_LOGI("sus_path: path_openat answered at the VFS layer (inline)\n");
 
-        if (!sus_path_openat_hooked) {
+        if (!sus_path_openat_hooked && !(susfs_perf_off & SUSFS_PERF_OFF_VFS_OPEN)) {
             sus_path_open_hooked =
                 !susfs_hook_register_assign(&sus_path_open_vfs,
                                             SUSFS_HOOK_BACKEND_INLINE);
@@ -2960,6 +2965,8 @@ int sus_path_init(void)
          * the two core ones used to be a warning with a zero return, so
          * add_sus_path() reported success while nothing was hidden; loading
          * now fails instead. */
+        if (susfs_perf_off & SUSFS_PERF_OFF_GETATTR)
+            goto skip_getattr;
         rc = susfs_hook_register(&sus_path_reg_getattr_hook);
         if (rc < 0) {
             pr_err("sus_path: getattr hook failed %d - nothing would be hidden, refusing to load\n", rc);
@@ -2970,16 +2977,21 @@ int sus_path_init(void)
         SUSFS_LOGI("sus_path: getattr hook inserted ahead of the chain (node %px)\n",
                 (void *)sus_path_getattr_hook.entry);
 
+skip_getattr:
+        if (susfs_perf_off & SUSFS_PERF_OFF_PERM)
+            goto skip_perm;
         rc = susfs_hook_register(&sus_path_reg_perm_hook);
         if (rc < 0) {
             pr_err("sus_path: perm hook failed %d - nothing would be hidden, refusing to load\n", rc);
-            susfs_hook_unregister(&sus_path_reg_getattr_hook);
+            if (!(susfs_perf_off & SUSFS_PERF_OFF_GETATTR))
+                susfs_hook_unregister(&sus_path_reg_getattr_hook);
             kvfree(dirent_tmp);
             dirent_tmp = NULL;
             return rc;
         }
         SUSFS_LOGI("sus_path: perm hook inserted ahead of the chain (node %px)\n",
                 (void *)sus_path_perm_hook.entry);
+skip_perm:
 
         /* Name-based and metadata operations: without these an app that can write the parent directory
          * can delete or rename a hidden file, and a hidden file can still be probed or modified through

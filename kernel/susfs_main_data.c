@@ -23,6 +23,12 @@
 struct susfs_hook_map susfs_hook_map
 	__section(SUSFS_HOOK_MAP_SECTION) __aligned(8) __used = { };
 
+/* Debug-only: see susfs_main_data.h.  Read once at load by each face's init. */
+unsigned int susfs_perf_off;
+module_param_named(perf_off, susfs_perf_off, uint, 0644);
+MODULE_PARM_DESC(perf_off,
+	"debug: bitmask of hook faces to leave unregistered (0 = normal module)");
+
 /* The /proc/susfs_* control nodes are created by default and are 0777 on purpose.
  * Measured on device, 0600 plus sus_path hiding does not work: `ls -l /proc/susfs_kstat`
  * -> ENOENT (the inode_getattr hook fired) but `cat` -> Permission denied (it did not), with

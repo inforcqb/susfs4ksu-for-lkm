@@ -153,6 +153,12 @@ int susfs_opath_init(void)
 {
 	int i, attempted = 0, armed = 0, err;
 
+	/* perf_off bit: leave the open-family table entries unarmed (debug attribution). */
+	if (susfs_perf_off & SUSFS_PERF_OFF_OPATH) {
+		pr_info("susfs_guard_lkm: opath: perf_off set - the open family stays unarmed\n");
+		return 0;
+	}
+
 	if (opath_exiting) {
 		pr_warn("opath: init while the layer is being torn down - not arming\n");
 		return -ENODEV;
