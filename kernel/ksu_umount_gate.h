@@ -19,8 +19,10 @@ bool susfs_ksu_umount_ask(uid_t uid);
 /* Upstream's susfs_is_current_proc_umounted_app(): app uid AND KernelSU would umount for it.  The
  * uid half is upstream's literal 10000; the flag half is the predicate that flag is set from, so a
  * su-granted app, the manager and a profile with "umount modules" off are not hidden from. */
+/* Cover both Android app_zygote isolated UIDs (FIRST_APP_ZYGOTE_ISOLATED_UID = 90000 ..
+ * LAST_APP_ZYGOTE_ISOLATED_UID = 98999) and standard isolated UIDs (99000 .. 99999). */
 #define SUSFS_PER_USER_RANGE		100000
-#define SUSFS_FIRST_ISOLATED_UID	99000
+#define SUSFS_FIRST_ISOLATED_UID	90000
 #define SUSFS_LAST_ISOLATED_UID		99999
 
 static inline bool susfs_uid_is_isolated(uid_t uid)
