@@ -1421,12 +1421,16 @@ static void sha256_final(struct sha256_ctx *c, u8 out[32])
 }
 
 /* ---- probe cache ---------------------------------------------------------
- * The map is bound to one device + one kernel build, so a valid cache is
- * reused instead of probing again: the file carries the kernel release and a
- * SHA-256 over itself.  A missing file, a format error, a bad digest or a
- * different release all mean "probe again and overwrite". */
+ * The map is bound to one device, one kernel build AND the slot list, so a
+ * valid cache is reused instead of probing again: the file carries the kernel
+ * release, the slot count and a SHA-256 over itself.  A missing file, a format
+ * error, a bad digest, a different release or a different slot count all mean
+ * "probe again and overwrite".  (A slot append keeps SUSFS_HOOK_WORDS at the
+ * same value whenever it stays inside the last word - without the slot-count
+ * check such a cache would validate with the new bit clear and silently keep
+ * the fallback backend.) */
 #define PROBE_CACHE_PATH "/data/adb/susfs_probe_map"
-#define PROBE_MAP_VERSION 1
+#define PROBE_MAP_VERSION 2
 
 struct probe_map_file {
 	char magic[8];
@@ -1489,7 +1493,7 @@ static int probe_map_load(const char *path, u32 *bits, char *kver,
 		if (m.magic[i] != magic[i])
 			return -1;
 	if (m.version != PROBE_MAP_VERSION || m.words != SUSFS_HOOK_WORDS ||
-	    m.kver_len > 64)
+	    m.reserved != SUSFS_HOOK_SLOT_COUNT || m.kver_len > 64)
 		return -1;
 	if (verify_sha) {
 		struct sha256_ctx c;
@@ -1530,6 +1534,7 @@ static int probe_map_store(const char *path, const u32 *bits, const char *kver,
 		m.magic[i] = magic[i];
 	m.version = PROBE_MAP_VERSION;
 	m.words = SUSFS_HOOK_WORDS;
+	m.reserved = SUSFS_HOOK_SLOT_COUNT;
 	while (kver[n] && n < 64) {
 		m.kver[n] = kver[n];
 		n++;
