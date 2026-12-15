@@ -28,12 +28,15 @@
 
 /* pages whose BTI guarded attribute is cleared for a BR X17 continuation */
 #define HK_INLINE_GUARD_MAX 8
+/* one guarded page split out of a contiguous PTE group; 16 x 4K = 64K */
+#define HK_INLINE_GUARD_PTES 16
 
 struct hk_inline_guard {
-	unsigned long page;
-	unsigned long *ptep;	/* the entry itself, the value alone is not writable */
-	unsigned long pte;	/* what the entry held before the bit was cleared */
-	bool had_gp;
+	unsigned long page;	/* first page of the touched range */
+	unsigned long *ptep;	/* first pte of the range; base for pte[0] */
+	unsigned long pte[HK_INLINE_GUARD_PTES];	/* original entries */
+	u32 n;			/* number of entries: 1 or CONT_PTES */
+	u32 target_idx;		/* continuation page inside the range */
 	bool active;
 };
 
