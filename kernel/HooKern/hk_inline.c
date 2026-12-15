@@ -12,6 +12,7 @@
 #include <linux/errno.h>
 #include <linux/list.h>
 #include <asm/tlbflush.h>
+#include <asm/pgtable.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -51,6 +52,8 @@
 
 /* bit 50 of an arm64 pte, the BTI guarded attribute of the page */
 #define HK_PTE_GP 0x0004000000000000UL
+/* bit 52, the contiguous range hint (a live contiguous mapping cannot be edited) */
+#define HK_PTE_CONT 0x0010000000000000UL
 
 #define HK_BTI_GUARDED(_pte) ((_pte) & HK_PTE_GP)
 
@@ -930,20 +933,96 @@ static int hk_inline_short(const u32 *win, unsigned int words, unsigned long add
  * indirect branch into a page whose pte carries the guarded attribute traps
  * unless the first instruction is a bti landing pad. the resumption points are
  * the instructions after the patched window, which are not landing pads, so the
- * attribute is cleared for exactly the pages that hold one and recorded for the
- * free path to put back. the attribute is not cleared on the entry page, a
- * caller that reaches the entry indirectly needs the landing pad there
+ * attribute has to be cleared for the page that holds one.
+ *
+ * The kernel image text is a live, often contiguous (PTE_CONT) mapping and
+ * arm64 does not allow changing its entries in place: the group must be split
+ * with a break-before-make cycle and the TLB invalidated for every entry.  The
+ * previous version wrote the single leaf and did one tlbi, which left the cpu
+ * on the old guarded translation on real hardware (issue 270, 5.15.194).
+ *
+ * All cpus are stopped across both halves so nobody can fetch the transiently
+ * invalid text page.  The original entries are kept for hk_bti_guard_restore().
  */
+struct hk_bbm_req {
+	unsigned long *ptep;
+	const unsigned long *newpte;
+	u32 n;
+	unsigned long start;
+};
+
+static int hk_bbm_stop(void *arg)
+{
+	struct hk_bbm_req *r = arg;
+	unsigned long i;
+
+	/* break: invalidate every entry of the range */
+	for (i = 0; i < r->n; i++)
+		WRITE_ONCE(r->ptep[i], 0);
+	dsb(ishst);
+	for (i = 0; i < r->n; i++)
+		__flush_tlb_kernel_pgtable(r->start + i * PAGE_SIZE);
+	dsb(ish);
+	isb();
+
+	/* make: install the new entries, page granularity from here on */
+	for (i = 0; i < r->n; i++)
+		WRITE_ONCE(r->ptep[i], r->newpte[i]);
+	dsb(ishst);
+	for (i = 0; i < r->n; i++)
+		__flush_tlb_kernel_pgtable(r->start + i * PAGE_SIZE);
+	dsb(ish);
+	isb();
+	return 0;
+}
+
+static __nocfi noinline int hk_bbm_apply(unsigned long *ptep, unsigned long start,
+					 const unsigned long *newpte, u32 n)
+{
+	int (*stop_fn)(cpu_stop_fn_t, void *, const struct cpumask *);
+	struct hk_bbm_req req = {
+		.ptep = ptep,
+		.newpte = newpte,
+		.n = n,
+		.start = start,
+	};
+	unsigned long sym = hk_resolve("stop_machine");
+
+	if (!sym || !hk_ker_addr_ok(sym))
+		return -ENOENT;
+	stop_fn = (void *)sym;
+	return stop_fn(hk_bbm_stop, &req, NULL);
+}
+
+/*
+ * Only core kernel image text may go through the page-table BBM.  A hook on
+ * module or vmalloc text must not invalidate its own page: the BBM callback
+ * and the target can share a page (the 6.18 selftest does), and fetching the
+ * callback from an invalidated page faults.  Everywhere else RET X17 is used
+ * instead, which has no landing pad requirement either.
+ */
+static bool hk_core_kernel_text(unsigned long addr)
+{
+	unsigned long stext = hk_resolve("_stext");
+	unsigned long etext = hk_resolve("_etext");
+
+	return stext && etext && addr >= stext && addr < etext;
+}
+
 static int hk_bti_guard_track(struct hk_inline *h, unsigned long addr)
 {
 	struct hk_inline_guard *guard;
 	unsigned long page = addr & PAGE_MASK;
-	unsigned long *ptep;
-	unsigned long pte;
-	u32 i;
+	unsigned long *ptep, *base;
+	unsigned long pte, start;
+	unsigned long newpte[HK_INLINE_GUARD_PTES];
+	u32 i, n = 1, idx = 0;
+	int ret;
 
 	for (i = 0; i < h->guard_count; i++) {
-		if (h->guard[i].page == page)
+		if (h->guard[i].active && addr >= h->guard[i].page &&
+		    addr < h->guard[i].page +
+			   (unsigned long)h->guard[i].n * PAGE_SIZE)
 			return 0;
 	}
 	if (h->guard_count >= HK_INLINE_GUARD_MAX)
@@ -952,53 +1031,95 @@ static int hk_bti_guard_track(struct hk_inline *h, unsigned long addr)
 	if (!ptep)
 		return -EFAULT;
 	pte = READ_ONCE(*ptep);
+	if (!(pte & PTE_VALID))
+		return -EFAULT;
 	if (!HK_BTI_GUARDED(pte))
 		return 0;
+	if (!hk_core_kernel_text(page))
+		return -EOPNOTSUPP;
 
-	guard = &h->guard[h->guard_count++];
-	guard->page = page;
-	guard->ptep = ptep;
-	guard->pte = pte;
-	guard->had_gp = true;
-	guard->active = true;
-	/*
-	 * the guarded bit is part of the translation, so the entry alone is not
-	 * enough: without the invalidation a cpu keeps the old translation and the
-	 * branch back into the middle of the function still trips BTI
-	 */
-	WRITE_ONCE(*ptep, pte & ~HK_PTE_GP);
-	__flush_tlb_kernel_pgtable(page);
-	dsb(ish);
-	isb();
-	if (READ_ONCE(*ptep) & HK_PTE_GP) {
-		/* the bit cannot be taken away here, so the hook must not be set up */
-		WRITE_ONCE(*ptep, pte);
-		__flush_tlb_kernel_pgtable(page);
-		dsb(ish);
-		isb();
-		guard->active = false;
-		h->guard_count--;
-		return -EFAULT;
+	if (pte & HK_PTE_CONT) {
+		n = CONT_PTES;
+		if (n > HK_INLINE_GUARD_PTES)
+			return -EINVAL;
+		start = page & CONT_PTE_MASK;
+		idx = (page - start) >> PAGE_SHIFT;
+		base = ptep - idx;
+		for (i = 0; i < n; i++) {
+			unsigned long v = READ_ONCE(base[i]);
+
+			if (!(v & PTE_VALID) || !(v & HK_PTE_CONT))
+				return -EFAULT;
+		}
+	} else {
+		start = page;
+		base = ptep;
 	}
+
+	guard = &h->guard[h->guard_count];
+	guard->page = start;
+	guard->ptep = base;
+	guard->n = n;
+	guard->target_idx = idx;
+	for (i = 0; i < n; i++) {
+		guard->pte[i] = READ_ONCE(base[i]);
+		newpte[i] = guard->pte[i] & ~HK_PTE_CONT;
+	}
+	newpte[idx] &= ~HK_PTE_GP;
+
+	pr_info("[lkmhook] bti guard: va=0x%lx pte=0x%llx cont=%u n=%u start=0x%lx\n",
+		page, (unsigned long long)pte, !!(pte & HK_PTE_CONT), n, start);
+
+	ret = hk_bbm_apply(base, start, newpte, n);
+	if (ret) {
+		pr_warn("[lkmhook] bti guard: bbm failed %d\n", ret);
+		return ret;
+	}
+	for (i = 0; i < n; i++) {
+		unsigned long v = READ_ONCE(base[i]);
+
+		if (!(v & PTE_VALID) || (v & HK_PTE_CONT) ||
+		    (i == idx && (v & HK_PTE_GP))) {
+			pr_warn("[lkmhook] bti guard: readback ent %u = 0x%llx\n",
+				i, (unsigned long long)v);
+			hk_bbm_apply(base, start, guard->pte, n);
+			return -EFAULT;
+		}
+	}
+	guard->active = true;
+	h->guard_count++;
 	return 0;
 }
 
 static void hk_bti_guard_restore(struct hk_inline *h)
 {
 	unsigned long *ptep;
+	unsigned long page, newpte, v;
 	u32 i;
 
 	for (i = 0; i < h->guard_count; i++) {
-		if (!h->guard[i].active)
+		struct hk_inline_guard *g = &h->guard[i];
+
+		if (!g->active || !g->ptep)
 			continue;
-		ptep = h->guard[i].ptep;
-		if (!ptep)
+		ptep = &g->ptep[g->target_idx];
+		page = g->page + (unsigned long)g->target_idx * PAGE_SIZE;
+		/*
+		 * Restore only the continuation page's own entry; the group stays
+		 * split into page PTEs.  Re-merging it would rewrite the other
+		 * entries and could clash with a hook that shares the group.
+		 */
+		newpte = g->pte[g->target_idx] & ~HK_PTE_CONT;
+		if (hk_bbm_apply(ptep, page, &newpte, 1)) {
+			pr_warn("[lkmhook] bti guard restore bbm failed\n");
 			continue;
-		WRITE_ONCE(*ptep, h->guard[i].pte);
-		__flush_tlb_kernel_pgtable(h->guard[i].page);
-		dsb(ish);
-		isb();
-		h->guard[i].active = false;
+		}
+		v = READ_ONCE(*ptep);
+		if ((v & PTE_VALID) && ((v & HK_PTE_GP) == (newpte & HK_PTE_GP)))
+			g->active = false;
+		else
+			pr_warn("[lkmhook] bti guard restore readback 0x%llx\n",
+				(unsigned long long)v);
 	}
 	h->guard_count = 0;
 }
