@@ -11,7 +11,6 @@
 
 #include <linux/errno.h>
 #include <linux/list.h>
-#include <asm/tlbflush.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -35,7 +34,6 @@
 #define HK_INS_LDR_X17 0x58000051
 #define HK_INS_LDR_X17_P12 0x58000071
 #define HK_INS_B_X12 0x14000003
-#define HK_INS_BR_X17 0xD61F0220
 #define HK_INS_RET_X17 0xD65F0220
 #define HK_INS_BLR_X17 0xD63F0220
 #define HK_INS_NOP 0xD503201F
@@ -48,11 +46,6 @@
 #define HK_INS_MOVZ 0x52800000
 #define HK_INS_MOVK 0x72800000
 #define HK_INS_MOV_X9_LR 0xAA1E03E9
-
-/* bit 50 of an arm64 pte, the BTI guarded attribute of the page */
-#define HK_PTE_GP 0x0004000000000000UL
-
-#define HK_BTI_GUARDED(_pte) ((_pte) & HK_PTE_GP)
 
 /* dry run sink for the probe, the tables allow 8 words per instruction */
 #define HK_PROBE_SCRATCH 128
@@ -288,20 +281,22 @@ static u64 hk_relo_in_tramp(const struct hk_relo_ctx *c, u64 addr)
 }
 
 /*
- * ldr x17, #8 ; b #12 ; lo ; hi ; br x17 ; nop
+ * ldr x17, #8 ; b #12 ; lo ; hi ; ret x17 ; nop
  * the literal sits behind the branch so the sequence is one straight line and
  * four words is the shortest form, the nop keeps every emission the same length
+ *
+ * the jump is a RET, not a BR: the targets are continuations inside the target
+ * function (or the relocated branch targets), which are not BTI landing pads,
+ * and a BR into a guarded page traps with "Oops - BTI" on hardware even when
+ * the page's GP bit is cleared from the PTE; RET has no landing pad requirement
  */
-static __nocfi int hk_relo_stub(struct hk_relo_ctx *c, u64 addr, bool wrap)
+static __nocfi int hk_relo_stub(struct hk_relo_ctx *c, u64 addr)
 {
 	c->dst[c->count++] = HK_INS_LDR_X17;
 	c->dst[c->count++] = 0x14000003;
 	c->dst[c->count++] = addr & 0xFFFFFFFF;
 	c->dst[c->count++] = addr >> 32;
-	if (wrap)
-		c->dst[c->count++] = HK_INS_BR_X17;
-	else
-		c->dst[c->count++] = HK_INS_RET_X17;
+	c->dst[c->count++] = HK_INS_RET_X17;
 	c->dst[c->count++] = HK_INS_NOP;
 	return 0;
 }
@@ -337,7 +332,7 @@ static __nocfi int hk_relo_b(struct hk_relo_ctx *c, u32 insn,
 		c->dst[c->count++] = (insn & 0xFF00001F) | 0x40;
 		c->dst[c->count++] = 0x14000006;
 	}
-	return hk_relo_stub(c, addr, type != HK_INST_BL);
+	return hk_relo_stub(c, addr);
 }
 
 /*
@@ -451,7 +446,7 @@ static __nocfi int hk_relo_cb(struct hk_relo_ctx *c, u32 insn)
 	addr = hk_relo_in_tramp(c, addr);
 	c->dst[c->count++] = (insn & 0xFF00001F) | 0x40;
 	c->dst[c->count++] = 0x14000006;
-	return hk_relo_stub(c, addr, true);
+	return hk_relo_stub(c, addr);
 }
 
 static __nocfi int hk_relo_tb(struct hk_relo_ctx *c, u32 insn)
@@ -461,7 +456,7 @@ static __nocfi int hk_relo_tb(struct hk_relo_ctx *c, u32 insn)
 	addr = hk_relo_in_tramp(c, addr);
 	c->dst[c->count++] = (insn & 0xFFF8001F) | 0x40;
 	c->dst[c->count++] = 0x14000006;
-	return hk_relo_stub(c, addr, true);
+	return hk_relo_stub(c, addr);
 }
 
 static __nocfi int hk_relo_inst(struct hk_relo_ctx *c, u32 insn)
@@ -856,39 +851,6 @@ static int hk_inline_collide(const char *sym, unsigned long start, u32 len,
 }
 
 /*
- * the page table entry of a kernel virtual address. the walk is the generic one
- * and it is handed the kernel's own init_mm, resolved at runtime because the
- * symbol is not in the module namespace of every build. a block mapping at any
- * level means the page has no pte this code could change, which is a refused
- * guard rather than a written entry
- */
-static unsigned long *hk_pte_of(unsigned long addr)
-{
-	struct mm_struct *mm;
-	pgd_t *pgd;
-	p4d_t *p4d;
-	pud_t *pud;
-	pmd_t *pmd;
-
-	mm = (struct mm_struct *)hk_resolve("init_mm");
-	if (!mm || !hk_ker_addr_ok((unsigned long)mm))
-		return NULL;
-	pgd = pgd_offset(mm, addr);
-	if (pgd_none(*pgd) || pgd_bad(*pgd))
-		return NULL;
-	p4d = p4d_offset(pgd, addr);
-	if (p4d_none(*p4d) || p4d_bad(*p4d))
-		return NULL;
-	pud = pud_offset(p4d, addr);
-	if (pud_none(*pud) || pud_bad(*pud))
-		return NULL;
-	pmd = pmd_offset(pud, addr);
-	if (pmd_none(*pmd) || pmd_bad(*pmd))
-		return NULL;
-	return (unsigned long *)pte_offset_kernel(pmd, addr);
-}
-
-/*
  * an entry shorter than the window: a ret, a br or an unconditional branch ends the
  * function, so the instructions after it belong to whatever the linker put next.
  * copying those into a trampoline and jumping back into the middle of them is what
@@ -926,83 +888,14 @@ static int hk_inline_short(const u32 *win, unsigned int words, unsigned long add
 
 
 /*
- * the continuation of every relocated branch is an indirect branch, and an
- * indirect branch into a page whose pte carries the guarded attribute traps
- * unless the first instruction is a bti landing pad. the resumption points are
- * the instructions after the patched window, which are not landing pads, so the
- * attribute is cleared for exactly the pages that hold one and recorded for the
- * free path to put back. the attribute is not cleared on the entry page, a
- * caller that reaches the entry indirectly needs the landing pad there
+ * the relocated window ends with an indirect jump back into the target
+ * function.  That resumption point is inside the function, not a BTI landing
+ * pad, and a BR into a guarded page raises "Oops - BTI" on hardware even when
+ * the page's GP bit was cleared from the PTE (measured on 5.15.194, issue 270:
+ * pc __arm64_sys_newuname+0x14, BTYPE=jc, lr susfs_uname_stub+0x38).  RET is
+ * not subject to the landing pad check, so every relocation stub ends in
+ * RET X17 and the page tables are never modified.
  */
-static int hk_bti_guard_track(struct hk_inline *h, unsigned long addr)
-{
-	struct hk_inline_guard *guard;
-	unsigned long page = addr & PAGE_MASK;
-	unsigned long *ptep;
-	unsigned long pte;
-	u32 i;
-
-	for (i = 0; i < h->guard_count; i++) {
-		if (h->guard[i].page == page)
-			return 0;
-	}
-	if (h->guard_count >= HK_INLINE_GUARD_MAX)
-		return -ENOSPC;
-	ptep = hk_pte_of(page);
-	if (!ptep)
-		return -EFAULT;
-	pte = READ_ONCE(*ptep);
-	if (!HK_BTI_GUARDED(pte))
-		return 0;
-
-	guard = &h->guard[h->guard_count++];
-	guard->page = page;
-	guard->ptep = ptep;
-	guard->pte = pte;
-	guard->had_gp = true;
-	guard->active = true;
-	/*
-	 * the guarded bit is part of the translation, so the entry alone is not
-	 * enough: without the invalidation a cpu keeps the old translation and the
-	 * branch back into the middle of the function still trips BTI
-	 */
-	WRITE_ONCE(*ptep, pte & ~HK_PTE_GP);
-	__flush_tlb_kernel_pgtable(page);
-	dsb(ish);
-	isb();
-	if (READ_ONCE(*ptep) & HK_PTE_GP) {
-		/* the bit cannot be taken away here, so the hook must not be set up */
-		WRITE_ONCE(*ptep, pte);
-		__flush_tlb_kernel_pgtable(page);
-		dsb(ish);
-		isb();
-		guard->active = false;
-		h->guard_count--;
-		return -EFAULT;
-	}
-	return 0;
-}
-
-static void hk_bti_guard_restore(struct hk_inline *h)
-{
-	unsigned long *ptep;
-	u32 i;
-
-	for (i = 0; i < h->guard_count; i++) {
-		if (!h->guard[i].active)
-			continue;
-		ptep = h->guard[i].ptep;
-		if (!ptep)
-			continue;
-		WRITE_ONCE(*ptep, h->guard[i].pte);
-		__flush_tlb_kernel_pgtable(h->guard[i].page);
-		dsb(ish);
-		isb();
-		h->guard[i].active = false;
-	}
-	h->guard_count = 0;
-}
-
 static __nocfi int hk_inline_apply(struct hk_inline *h, const char *sym,
 				   unsigned long target, unsigned long addr,
 				   bool detect_pac, unsigned long *tramp_out)
@@ -1103,27 +996,22 @@ static __nocfi int hk_inline_apply(struct hk_inline *h, const char *sym,
 		if (ret) {
 			pr_warn("[lkmhook] inline relo %s insn %u refused %d\n",
 				sym, i, ret);
-			goto err_guard;
+			goto err_tramp;
 		}
 	}
 
 	/*
-	 * the continuation is the instruction after the window. it is reached with
-	 * an indirect branch, so the page is guarded and the landing pad rule
-	 * applies: br x17 stays when the attribute can be cleared, otherwise ret
-	 * x17 is used, which is a return and has no landing pad requirement
+	 * the continuation is the instruction after the window; it is reached with
+	 * RET X17 (the BTI note above the helper), never with a BR
 	 */
 	ctx.inst_addr = addr + HK_INLINE_PATCH_LEN;
-	h->use_br_x17 = true;
-	if (hk_bti_guard_track(h, addr + HK_INLINE_PATCH_LEN))
-		h->use_br_x17 = false;
-	ret = hk_relo_stub(&ctx, addr + HK_INLINE_PATCH_LEN, h->use_br_x17);
+	ret = hk_relo_stub(&ctx, addr + HK_INLINE_PATCH_LEN);
 	if (ret)
-		goto err_guard;
+		goto err_tramp;
 
 	ret = hk_engine_write((void *)mem, tramp, ctx.count * 4 + 24);
 	if (ret)
-		goto err_guard;
+		goto err_tramp;
 
 	h->orig = mem + 20;
 
@@ -1152,16 +1040,15 @@ static __nocfi int hk_inline_apply(struct hk_inline *h, const char *sym,
 	ret = hk_engine_write((void *)addr, detour, HK_INLINE_PATCH_LEN);
 	if (ret) {
 		hk_engine_write((void *)addr, h->saved, HK_INLINE_PATCH_LEN);
-		goto err_guard;
+		goto err_tramp;
 	}
 
 	kfree(tramp);
-	pr_info("[lkmhook] inline %s addr=0x%lx tramp=0x%lx words=%u br_x17=%u\n",
-		sym, addr, mem, ctx.count, h->use_br_x17 ? 1 : 0);
+	pr_info("[lkmhook] inline %s addr=0x%lx tramp=0x%lx words=%u ret_x17=1\n",
+		sym, addr, mem, ctx.count);
 	return 0;
 
-err_guard:
-	hk_bti_guard_restore(h);
+err_tramp:
 	hk_exec_free(h->mem);
 	h->mem = NULL;
 	pr_warn("[lkmhook] inline %s failed %d\n", sym, ret);
@@ -1320,9 +1207,8 @@ int __nocfi hk_inline_disable(struct hk_inline *h)
 }
 
 /*
- * free the trampoline. the entry must be the caller's bytes again and the
- * guarded pages go back to what they were. a hook that never reached disable is
- * refused, its detour is still the entry
+ * free the trampoline. the entry must be the caller's bytes again. a hook that
+ * never reached disable is refused, its detour is still the entry
  */
 void __nocfi hk_inline_free(struct hk_inline *h)
 {
@@ -1342,7 +1228,6 @@ void __nocfi hk_inline_free(struct hk_inline *h)
 			  h->name ? h->name : "unnamed hook");
 		return;
 	}
-	hk_bti_guard_restore(h);
 	if (h->mem)
 		hk_exec_free(h->mem);
 	h->addr = 0;

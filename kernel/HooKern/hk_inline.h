@@ -26,17 +26,6 @@
 #include "hk_inline_regs.h"	/* HK_REG_* / HK_SAVE_*: shared with the .S stubs */
 
 
-/* pages whose BTI guarded attribute is cleared for a BR X17 continuation */
-#define HK_INLINE_GUARD_MAX 8
-
-struct hk_inline_guard {
-	unsigned long page;
-	unsigned long *ptep;	/* the entry itself, the value alone is not writable */
-	unsigned long pte;	/* what the entry held before the bit was cleared */
-	bool had_gp;
-	bool active;
-};
-
 struct hk_inline {
 	const char *name;
 	unsigned long addr;
@@ -46,9 +35,6 @@ struct hk_inline {
 	u32 window;
 	bool disabled;
 	bool pending;
-	bool use_br_x17;
-	struct hk_inline_guard guard[HK_INLINE_GUARD_MAX];
-	u32 guard_count;
 	u8 saved[HK_INLINE_ENTRY_MAX * 4];
 };
 
