@@ -31,6 +31,7 @@
 #define CAT_(a, b) a##b
 #define CAT(a, b) CAT_(a, b)
 #define DENY_LABEL CAT(STUB_NAME, _deny)
+#define ALLOW_LABEL CAT(STUB_NAME, _allow)
 
 	.text
 	.globl	STUB_NAME
@@ -98,10 +99,14 @@ STUB_NAME:
 	str	x30, [sp, #152]
 	mov	x0, sp
 	bl	STUB_DECIDE
+	/* Test the decision's answer BEFORE applying a deny constant: DENY_IMM=0
+	 * is a valid deny value (s_show/m_show) and must not turn into "allow". */
+	cbz	w0, ALLOW_LABEL
 #if STUB_DENY == DENY_IMM
 	mov	w0, #STUB_DENY_IMM
 #endif
-	cbnz	w0, DENY_LABEL
+	b	DENY_LABEL
+ALLOW_LABEL:
 #if STUB_SAVE & HK_REG_X0
 	ldr	x0, [sp, #0]
 #endif
@@ -159,6 +164,9 @@ STUB_NAME:
 #if STUB_SAVE & HK_REG_X18
 	ldr	x18, [sp, #144]
 #endif
+	/* The trampoline replays the target and returns through x30, so restore the
+	 * caller's LR that bl STUB_DECIDE overwrote, exactly like the deny path. */
+	ldr	x30, [sp, #152]
 	ldr	x16, =STUB_TRAMP
 	ldr	x16, [x16]
 	add	sp, sp, #160
