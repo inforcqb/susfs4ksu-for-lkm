@@ -647,8 +647,7 @@ static int __nocfi vfs_open_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!skip)
 		return 0;
 	/* Answer as vfs_open would have: return to the caller with ctx.ret. */
-	regs->pc = regs->regs[30];
-	regs->regs[0] = (unsigned long)ctx.ret;
+	susfs_kprobe_skip(regs, (unsigned long)ctx.ret);
 	return 1;
 }
 

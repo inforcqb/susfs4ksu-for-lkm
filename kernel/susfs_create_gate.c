@@ -327,7 +327,7 @@ int susfs_create_gate_init(void)
 	int rc;
 	int i;
 
-	rc = susfs_create_vfs_init();
+	rc = susfs_create_vfs_init(susfs_create_commit_enabled());
 	if (rc == SUSFS_HOOK_INSTALL_FAILED) {
 		/* Not fatal: the create family then keeps the kernel's own answer
 		 * (issue #232: the entries used to fault when the takeover was

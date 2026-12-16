@@ -149,8 +149,7 @@ static int hide_syms_s_show_pre(struct kprobe *kp, struct pt_regs *regs)
 
 	if (!susfs_hide_symbol_decide(iter->name, iter->module_name))
 		return 0;
-	regs->regs[0] = 0;
-	regs->pc = regs->regs[30];
+	susfs_kprobe_skip(regs, 0);
 	return 1;
 }
 
@@ -171,8 +170,7 @@ static int hide_syms_m_show_pre(struct kprobe *kp, struct pt_regs *regs)
 	if (!susfs_hide_module_decide(mod->name))
 		return 0;
 
-	regs_set_return_value(regs, 0);		/* no output for this entry */
-	regs->pc = regs->regs[30];
+	susfs_kprobe_skip(regs, 0);		/* no output for this entry */
 	return 1;
 }
 
