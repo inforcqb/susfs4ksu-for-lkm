@@ -276,7 +276,7 @@ static __nocfi noinline struct dentry *create_lookup_excl(const struct qstr *las
 {
 	if (create_lookup_one_qstr_excl_fn)
 		return create_lookup_one_qstr_excl_fn(last, parent,
-						      LOOKUP_CREATE | LOOKUP_EXCL);
+						      LOOKUP_CREATE);
 	/* Fallback: lookup_one_len() resolves the same single component through
 	 * the exported helper; on a local filesystem the flags only steer the
 	 * dcache fast path, and the caller already holds the parent's i_mutex. */
