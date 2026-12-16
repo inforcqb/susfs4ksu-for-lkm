@@ -504,25 +504,37 @@ static int kstat_map_vma_ret(struct kretprobe_instance *ri, struct pt_regs *regs
 	return 0;
 }
 
-static struct kretprobe krp_kstat_map_vma = {
-	.kp.symbol_name = "show_map_vma",
+/* 6.18's LTO inlines show_map_vma() into its two callers (show_map and
+ * show_smap); a kretprobe on the helper registers but never fires, so the
+ * maps line keeps the real dev:ino.  Probe the two callback entry points
+ * instead: both are taken as sequence callbacks and stay out of line. */
+static struct kretprobe krp_kstat_map = {
+	.kp.symbol_name = "show_map",
 	.entry_handler = kstat_map_vma_entry,
 	.handler = kstat_map_vma_ret,
 	.data_size = sizeof(struct kstat_map_args),
 	.maxactive = 16,
 };
 
-static const struct susfs_hook_probe kstat_map_probe = {
-	.kr = &krp_kstat_map_vma,
-	.required = true,
+static struct kretprobe krp_kstat_smap = {
+	.kp.symbol_name = "show_smap",
+	.entry_handler = kstat_map_vma_entry,
+	.handler = kstat_map_vma_ret,
+	.data_size = sizeof(struct kstat_map_args),
+	.maxactive = 16,
+};
+
+static const struct susfs_hook_probe kstat_map_probes[] = {
+	{ .kr = &krp_kstat_map, .required = true },
+	{ .kr = &krp_kstat_smap, .required = true },
 };
 
 static struct susfs_hook kstat_map_hook = {
 	.owner = "kstat",
 	.name = "maps-dev-ino",
 	.target = SUSFS_HOOK_TARGET_SHOW_MAP_VMA,
-	.probes = &kstat_map_probe,
-	.nprobes = 1,
+	.probes = kstat_map_probes,
+	.nprobes = ARRAY_SIZE(kstat_map_probes),
 };
 
 static bool kstat_maps_registered;
