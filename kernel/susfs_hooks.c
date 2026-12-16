@@ -1034,6 +1034,16 @@ void susfs_hook_unregister(struct susfs_hook *hook)
 				raw_probes_uninstall(hook);
 			else if (hook->backend == SUSFS_HOOK_BACKEND_LSM)
 				raw_lsm_uninstall(hook);
+			/* The raw uninstall helpers do not touch this field, and
+			 * register() treats a stale KPROBE backend as "already
+			 * installed" (its idempotency fast path returns FALLBACK
+			 * without calling register_kprobe()).  Leaving it behind
+			 * made every second enable of a raw-probe feature
+			 * (sus_mount's three show hooks, statx/fdinfo, ...) report
+			 * armed while no probe was in the kprobe list at all. */
+			hook->backend = SUSFS_HOOK_BACKEND_NONE;
+			hook->installed = false;
+			hook->probe_mask = 0;
 		}
 		mutex_unlock(&susfs_hooks_lock);
 		return;
@@ -1041,6 +1051,9 @@ void susfs_hook_unregister(struct susfs_hook *hook)
 	remove_consumer(t, hook);
 	if (!t->nconsumers)
 		uninstall_target(t);
+	hook->backend = SUSFS_HOOK_BACKEND_NONE;
+	hook->installed = false;
+	hook->probe_mask = 0;
 	mutex_unlock(&susfs_hooks_lock);
 }
 
