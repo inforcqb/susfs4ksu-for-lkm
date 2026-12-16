@@ -2,12 +2,12 @@
 /*
  * susfs_stub_selftest.c - exercise the unified entry stub through a kernel structure.
  *
- * A module function's symbol address is not its body: the loader gives every function a
- * KCFI entry stub (bti c; b <body>), so (unsigned long)func points at the stub.  The
- * self-test resolves the body from that b, installs susfs_stub_test on it, and drives the
- * stub from a proc_ops show callback:
+ * A module function's symbol address is not always its body: the loader gives it a
+ * CFI entry slot (either "b <body>" or "bti c; b <body>"), so (unsigned long)func can
+ * point at that slot.  The self-test resolves the body from the b, installs
+ * susfs_stub_test on it, and drives the stub from a proc_ops show callback:
  *
- *   read /proc/stub_selftest -> single_open's show = stub
+ *   read /proc/stub_selftest -> single_open's show = selftest_show -> susfs_stub_test
  *     -> save/decide -> allow -> trampoline (hk-generated replay of the body entry)
  *     -> selftest_orig_show body -> "body reached"
  *
@@ -74,14 +74,34 @@ static __nocfi noinline int selftest_call_ret_stub(void)
 	return susfs_stub_test_ret();
 }
 
-/* Resolve the body from the KCFI entry stub: at +4 there is b <body>. */
+/* Resolve the body behind a CFI entry slot.  A slot is either "b <body>" (some
+ * newer builds) or "bti c; b <body>" (older ones); probe +0 before +4. */
+static unsigned long selftest_branch(unsigned long at, u32 w)
+{
+	if ((w & 0xFC000000) != 0x14000000)
+		return 0;
+	return (unsigned long)(at + (long)((s32)(w << 6) >> 6) * 4);
+}
+
 static unsigned long selftest_body_addr(unsigned long addr)
 {
-	u32 w = READ_ONCE(*(u32 *)(addr + 4));
+	unsigned long target;
 
-	if ((w & 0xFC000000) != 0x14000000)
-		return addr;	/* not a stub, use the address as is */
-	return (unsigned long)(addr + 4 + (long)((s32)(w << 6) >> 6) * 4);
+	target = selftest_branch(addr, READ_ONCE(*(u32 *)addr));
+	if (target)
+		return target;
+	target = selftest_branch(addr + 4, READ_ONCE(*(u32 *)(addr + 4)));
+	if (target)
+		return target;
+	return addr;	/* not a thunk, use the address as is */
+}
+
+/* KCFI kernels check the type hash of the indirect show callback; the asm stub
+ * has no hash, so call it through a C function of the right prototype.  The
+ * direct call still exercises the stub's entry allow/deny path and x30. */
+static noinline int selftest_show(struct seq_file *m, void *v)
+{
+	return susfs_stub_test(m, v);
 }
 
 static int selftest_open(struct inode *inode, struct file *file)
@@ -89,7 +109,7 @@ static int selftest_open(struct inode *inode, struct file *file)
 	int rc;
 
 	pr_info("susfs_stub_selftest: open entered\n");
-	rc = single_open(file, susfs_stub_test, NULL);
+	rc = single_open(file, selftest_show, NULL);
 	pr_info("susfs_stub_selftest: single_open -> %d\n", rc);
 	return rc;
 }
