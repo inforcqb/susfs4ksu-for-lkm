@@ -13,9 +13,14 @@
 int spoof_cmdline_set(const char *fake)
 {
 	char *dup = kstrdup(fake, GFP_KERNEL);
+	int rc;
 
 	if (!dup)
 		return -ENOMEM;
-	spoof_cmdline_publish(dup);
-	return 0;
+	rc = spoof_cmdline_publish(dup);
+	if (rc)
+		kfree(dup);
+	else
+		return 0;
+	return rc;
 }

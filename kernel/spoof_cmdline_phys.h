@@ -8,9 +8,10 @@
 #ifndef __SPOOF_CMDLINE_PHYS_H
 #define __SPOOF_CMDLINE_PHYS_H
 
-/* Publish @dup as the string /proc/bootconfig prints.  Takes ownership on
- * success; the previous live string is retired, not freed. */
-void spoof_cmdline_publish(char *dup);
+/* Publish @dup as the strings /proc/bootconfig and /proc/cmdline print.
+ * Takes ownership on success; the previous live string is retired, not freed.
+ * Returns 0 or a negative errno. */
+int spoof_cmdline_publish(char *dup);
 
 /* Put the original pointer back and retire (then drain) the live string. */
 void spoof_cmdline_restore(void);
