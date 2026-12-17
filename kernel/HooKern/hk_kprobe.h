@@ -174,6 +174,11 @@ static inline unsigned long hk_regs_lr(const struct pt_regs *regs)
 /* a pre handler that returns 1 must step the pc over the probed instruction */
 static inline void hk_regs_skip(struct pt_regs *regs)
 {
+#ifdef __aarch64__
+	/* Returning to the instruction after an indirect call needs the saved
+	 * BTYPE cleared, or the exception return trips BTI on the call site. */
+	regs->pstate &= ~(3UL << 10);
+#endif
 	regs->pc += 4;
 }
 
@@ -193,6 +198,9 @@ static inline void hk_regs_skip(struct pt_regs *regs)
 static inline void hk_regs_return(struct pt_regs *regs)
 {
 	regs->regs[30] = hk_pac_strip(regs->regs[30]);
+#ifdef __aarch64__
+	regs->pstate &= ~(3UL << 10);
+#endif
 	regs->pc = regs->regs[30];
 }
 

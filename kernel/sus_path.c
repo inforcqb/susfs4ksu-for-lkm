@@ -3349,44 +3349,48 @@ int sus_path_init(void)
         }
         SUSFS_LOGI("sus_path: perm hook inserted ahead of the chain (node %px)\n",
                 (void *)sus_path_perm_hook.entry);
-
-        /* Name-based and metadata operations: without these an app that can write the parent directory
-         * can delete or rename a hidden file, and a hidden file can still be probed or modified through
-         * statfs/xattr/inotify - or answered with EPERM/EACCES, which says it exists. */
-        {
-            struct susfs_hook *extra[] = {
-                &sus_path_reg_unlink_hook, &sus_path_reg_rmdir_hook,
-                &sus_path_reg_rename_hook, &sus_path_reg_link_hook,
-                &sus_path_reg_statfs_hook, &sus_path_reg_setattr_hook,
-                &sus_path_reg_getxattr_hook, &sus_path_reg_listxattr_hook,
-                &sus_path_reg_setxattr_hook, &sus_path_reg_removexattr_hook,
-                &sus_path_reg_notify_hook,
-                &sus_path_reg_readlink_hook,
-            };
-            int i;
-
-            for (i = 0; i < (int)ARRAY_SIZE(extra); i++) {
-                rc = susfs_hook_register(extra[i]);
-                if (rc < 0) {
-                    /* Not fatal - the core two hooks are up, so a hidden path is still hidden -
-                     * but one class of operation is NOT covered, so it is counted and named in
-                     * hide_list rather than only logged. */
-                    if (!n_lsm_ext_fail)
-                        first_lsm_ext_fail = extra[i]->name;
-                    n_lsm_ext_fail++;
-                    pr_warn("sus_path: %s hook failed %d - that operation will not be covered\n",
-                            extra[i]->name, rc);
-                } else {
-                    SUSFS_LOGI("sus_path: %s hook inserted ahead of the chain (node %px)\n",
-                            extra[i]->name, (void *)extra[i]->lsm->entry);
-                }
-            }
-            if (n_lsm_ext_fail)
-                pr_warn("sus_path: %d/%d secondary hooks failed (first: %s)\n",
-                        n_lsm_ext_fail, (int)ARRAY_SIZE(extra), first_lsm_ext_fail);
-        }
     } else {
-        SUSFS_LOGI("sus_path: hidden at an inline face; the LSM hooks are not installed\n");
+        SUSFS_LOGI("sus_path: lookup/open answered at inline faces; core LSM getattr/perm hooks stay off\n");
+    }
+
+    /* Name-based and metadata operations are NOT covered by the lookup/open faces:
+     * filename_lookup/path_lookupat only answer the full-name lookups they are
+     * called for, while unlink/rename/rmdir/link and statfs/xattr/inotify go
+     * through other LSM hooks (and path_openat only covers open).  These extra
+     * LSM hooks therefore have to be installed even when the inline lookup/open
+     * faces are active; leaving them out made hidden unlink/rename succeed on
+     * 6.18 (measured: 387-test fulltest, app unlink/rename of a hidden rule). */
+    {
+        struct susfs_hook *extra[] = {
+            &sus_path_reg_unlink_hook, &sus_path_reg_rmdir_hook,
+            &sus_path_reg_rename_hook, &sus_path_reg_link_hook,
+            &sus_path_reg_statfs_hook, &sus_path_reg_setattr_hook,
+            &sus_path_reg_getxattr_hook, &sus_path_reg_listxattr_hook,
+            &sus_path_reg_setxattr_hook, &sus_path_reg_removexattr_hook,
+            &sus_path_reg_notify_hook,
+            &sus_path_reg_readlink_hook,
+        };
+        int i;
+
+        for (i = 0; i < (int)ARRAY_SIZE(extra); i++) {
+            rc = susfs_hook_register(extra[i]);
+            if (rc < 0) {
+                /* Not fatal - the core two hooks are up, so a hidden path is still hidden -
+                 * but one class of operation is NOT covered, so it is counted and named in
+                 * hide_list rather than only logged. */
+                if (!n_lsm_ext_fail)
+                    first_lsm_ext_fail = extra[i]->name;
+                n_lsm_ext_fail++;
+                pr_warn("sus_path: %s hook failed %d - that operation will not be covered\n",
+                        extra[i]->name, rc);
+            } else {
+                SUSFS_LOGI("sus_path: %s hook inserted ahead of the chain (node %px)\n",
+                        extra[i]->name, (void *)extra[i]->lsm->entry);
+            }
+        }
+        if (n_lsm_ext_fail)
+            pr_warn("sus_path: %d/%d secondary hooks failed (first: %s)\n",
+                    n_lsm_ext_fail, (int)ARRAY_SIZE(extra), first_lsm_ext_fail);
     }
 
     /* The DAC probes, the syscall-entry kprobes and the path-string probes are DELETED, not

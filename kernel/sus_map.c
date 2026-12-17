@@ -284,8 +284,7 @@ static int sus_map_skip_vma_pre(struct kprobe *kp, struct pt_regs *regs)
 
 	if (!sus_map_hide_vma(vma, kp->symbol_name))
 		return 0;
-	regs_set_return_value(regs, 0);
-	regs->pc = regs->regs[30];
+	susfs_kprobe_skip(regs, 0);
 	return 1;
 }
 
@@ -489,8 +488,7 @@ static bool sus_map_walk_answer(struct kprobe *kp, struct pt_regs *regs,
     /* Both primitives return int 0 for "walked, nothing wrong" and both callers expect
      * that from a skipped walk (upstream's own skip leaves the same value).  Leaving
      * x0 = mm would turn pagemap_read()'s `ret` into a kernel pointer handed to read(2). */
-    regs_set_return_value(regs, 0);
-    regs->pc = regs->regs[30];
+    susfs_kprobe_skip(regs, 0);
     return true;
 }
 
@@ -691,8 +689,7 @@ static int sus_map_vm_access_pre(struct kprobe *kp, struct pt_regs *regs)
         return 0;
 
     atomic_inc(&n_vm_hides);
-    regs_set_return_value(regs, 0);     /* "nothing transferred" */
-    regs->pc = regs->regs[30];          /* skip the call: nothing is pinned */
+    susfs_kprobe_skip(regs, 0);         /* "nothing transferred", nothing pinned */
     return 1;
 }
 

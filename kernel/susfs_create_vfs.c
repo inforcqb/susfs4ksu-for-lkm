@@ -94,7 +94,7 @@ create_verify_parentat_btf(const struct susfs_parentat_target *target)
 	return decision;
 }
 
-int susfs_create_vfs_init(void)
+int susfs_create_vfs_init(bool commit_enabled)
 {
 	struct susfs_parentat_init_inputs init_in = {
 		.btf_decision = SUSFS_PARENTAT_BTF_UNAVAILABLE,
@@ -145,6 +145,18 @@ int susfs_create_vfs_init(void)
 	create_vfs_mkdir_fn = (void *)find_kernel_symbol_exact("vfs_mkdir");
 	init_in.has_done_path_create = create_done_path_create_fn != NULL;
 	init_in.has_vfs_mkdir = create_vfs_mkdir_fn != NULL;
+	/* done_path_create() disappeared from 6.18's fs/namei.c (its body was
+	 * folded into the callers).  It is only used by the opt-in mkdirat
+	 * commit path (create_commit=1); without that switch the syscall wrappers
+	 * use only getname/putname/filename_parentat/lookup_one_qstr_excl and
+	 * vfs_mkdir is not called at all.  Requiring the symbol unconditionally
+	 * disabled the whole create gate on 6.18 (measured: hidden mkdir answered
+	 * EEXIST and hidden unlink/rename succeeded).  Keep the hard requirement
+	 * when the commit path is requested; omit it otherwise. */
+	if (!commit_enabled) {
+		init_in.has_done_path_create = true;
+		init_in.has_vfs_mkdir = true;
+	}
 
 	if (susfs_parentat_decide_init(&init_in) == SUSFS_PARENTAT_INIT_FAILED) {
 		pr_warn("create_gate: mkdirat takeover unavailable (parentat6=%px parentat7=%px lookup_one=%px lookup_one_len=%px done_path_create=%px vfs_mkdir=%px)\n",
@@ -264,7 +276,7 @@ static __nocfi noinline struct dentry *create_lookup_excl(const struct qstr *las
 {
 	if (create_lookup_one_qstr_excl_fn)
 		return create_lookup_one_qstr_excl_fn(last, parent,
-						      LOOKUP_CREATE | LOOKUP_EXCL);
+						      LOOKUP_CREATE);
 	/* Fallback: lookup_one_len() resolves the same single component through
 	 * the exported helper; on a local filesystem the flags only steer the
 	 * dcache fast path, and the caller already holds the parent's i_mutex. */

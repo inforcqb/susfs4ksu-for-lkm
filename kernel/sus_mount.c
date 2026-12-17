@@ -1228,12 +1228,11 @@ static int sus_mount_show_pre(struct kprobe *kp, struct pt_regs *regs)
         return 0;
     sus_mount_note_id(r);
     atomic_inc(&n_ident_hits);
-    regs->pc = regs->regs[30];   /* skip this mount line */
     /* These show_* callbacks return int and x0 still holds seq_file*.
      * seq_read() treats a negative return as a hard error, so a stray high
      * bit here would break the whole read; upstream's equivalent site
      * explicitly returns 0. */
-    regs->regs[0] = 0;
+    susfs_kprobe_skip(regs, 0);  /* skip this mount line */
     return 1;
 }
 

@@ -25,6 +25,7 @@
 #include <linux/string.h>
 #include <linux/errno.h>
 #include "susfs_hooks.h"
+#include "sus_path.h"
 #include "HooKern/hk_inline.h"
 
 extern int susfs_stub_debug(void);
@@ -85,9 +86,12 @@ static ssize_t debug_write(struct file *file, const char __user *buf,
 	{
 		size_t n = strlen(cmd);
 
-		while (n && (cmd[n - 1] == '\n' || cmd[n - 1] == '\r'))
-			cmd[--n] = 0;
+	while (n && (cmd[n - 1] == '\n' || cmd[n - 1] == '\r'))
+		cmd[--n] = 0;
 	}
+	/* The header documents `echo rm`; accept it as the remove command too. */
+	if (!strcmp(cmd, "rm"))
+		cmd[0] = 0;
 
 	mutex_lock(&debug_lock);
 	debug_remove();
@@ -126,6 +130,8 @@ void __init susfs_stub_debug_init(void)
 	debug_node = proc_create("stub_debug", 0644, NULL, &debug_ops);
 	if (!debug_node)
 		pr_err("susfs_stub_debug: proc_create failed\n");
+	else if (sus_path_add_self_hidden("/proc/stub_debug"))
+		pr_warn("susfs_stub_debug: failed to self-hide /proc/stub_debug\n");
 }
 
 void __exit susfs_stub_debug_exit(void)

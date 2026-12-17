@@ -828,7 +828,16 @@ static int or_maps_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 }
 
 static struct kretprobe kr_or_maps = {
-	.kp.symbol_name = "show_map_vma",	/* fs/proc/task_mmu.c */
+	.kp.symbol_name = "show_map",	/* fs/proc/task_mmu.c: out-of-line callback */
+	.entry_handler = or_maps_entry,
+	.handler = or_maps_ret,
+	.data_size = sizeof(struct or_maps_args),
+	.maxactive = 16,
+};
+/* show_map_vma() is inlined into both callbacks under 6.18's LTO; probe the
+ * show_smap callback too so the smaps block is disguised as well. */
+static struct kretprobe kr_or_maps_smap = {
+	.kp.symbol_name = "show_smap",
 	.entry_handler = or_maps_entry,
 	.handler = or_maps_ret,
 	.data_size = sizeof(struct or_maps_args),
@@ -840,7 +849,10 @@ static struct kretprobe kr_or_maps = {
  * to degrade (the centre reports which one failed and keeps the rest). */
 static const struct susfs_hook_probe or_dpath_probe = { .kr = &kr_or_dpath };
 static const struct susfs_hook_probe or_statfs_probe = { .kr = &kr_or_vfs_statfs };
-static const struct susfs_hook_probe or_maps_probe = { .kr = &kr_or_maps };
+static const struct susfs_hook_probe or_maps_probes[] = {
+	{ .kr = &kr_or_maps },
+	{ .kr = &kr_or_maps_smap },
+};
 
 static struct susfs_hook or_dpath_hook = {
 	.owner = "open_redirect", .name = "d_path",
@@ -855,7 +867,7 @@ static struct susfs_hook or_statfs_hook = {
 static struct susfs_hook or_maps_hook = {
 	.owner = "open_redirect", .name = "show_map_vma",
 	.target = SUSFS_HOOK_TARGET_SHOW_MAP_VMA,
-	.probes = &or_maps_probe, .nprobes = 1,
+	.probes = or_maps_probes, .nprobes = ARRAY_SIZE(or_maps_probes),
 };
 static bool or_maps_registered;
 

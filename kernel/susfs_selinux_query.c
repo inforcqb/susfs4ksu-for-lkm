@@ -394,6 +394,51 @@ ok:
 	return true;
 }
 
+/* Find file_operations.open without a BTF layout.
+ *
+ * 5.10's module-visible BTF does not expose file_operations (the layout
+ * lookup fails on both 5.10 KMIs), which used to leave the status page
+ * unspoofed there while context/access worked.  The operations object is a
+ * static kernel symbol and its open slot points at sel_open_handle_status
+ * (or a CFI landing pad onto it); scan the object for that pointer.  A
+ * unique match is required so an unrelated callback can never be patched. */
+static bool susfs_q_ptr_is_status_open(unsigned long actual)
+{
+	unsigned long target;
+
+	if (!actual)
+		return false;
+	if (susfs_q_name_has(actual, "open_handle_status"))
+		return true;
+	target = susfs_q_pad_target(actual);
+	return target && susfs_q_name_has(target, "open_handle_status");
+}
+
+static bool susfs_q_find_fops_open(unsigned long ops, size_t *out)
+{
+	size_t off, found_off = 0;
+	bool found = false;
+
+	if (!susfs_btf_member_offset_any("file_operations", "open", &off) &&
+	    off <= 0x200) {
+		*out = off;
+		return true;
+	}
+	for (off = 0; off <= 0x200; off += sizeof(unsigned long)) {
+		unsigned long actual = *(unsigned long *)(ops + off);
+
+		if (!susfs_q_ptr_is_status_open(actual))
+			continue;
+		if (found)
+			return false;
+		found = true;
+		found_off = off;
+	}
+	if (found)
+		*out = found_off;
+	return found;
+}
+
 static void susfs_q_arm_context_access(void)
 {
 	unsigned long write_op = find_kernel_symbol_exact_any("write_op");
@@ -444,8 +489,7 @@ static void susfs_q_arm_status(void)
 		pr_warn("susfs_guard_lkm: selinux_query: sel_handle_status_ops not found\n");
 		return;
 	}
-	if (susfs_btf_member_offset_any("file_operations", "open", &off) ||
-	    off > 0x200) {
+	if (!susfs_q_find_fops_open(ops, &off) || off > 0x200) {
 		pr_warn("susfs_guard_lkm: selinux_query: no file_operations.open offset\n");
 		return;
 	}

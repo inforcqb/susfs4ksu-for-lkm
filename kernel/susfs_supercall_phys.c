@@ -20,6 +20,7 @@
 #include "susfs_log.h"
 #include "susfs_supercall_data.h"
 #include "susfs_supercall_phys.h"
+#include "susfs_kprobe.h"
 #include "susfs_supercall_policy.h"
 
 struct susfs_tw {
@@ -149,8 +150,7 @@ static int reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 
 	/* Upstream's reboot.c patch makes a handled supercall return 0 instead of falling
 	 * through to the real reboot path; mirror it from the kprobe. */
-	regs->pc = regs->regs[30];
-	regs->regs[0] = 0;
+	susfs_kprobe_skip(regs, 0);
 	return 1;
 }
 

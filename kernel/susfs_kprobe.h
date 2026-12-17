@@ -68,4 +68,23 @@ static inline void susfs_krp_forget_addr(struct kretprobe *krp)
 	krp->kp.flags &= ~KPROBE_FLAG_DISABLED;
 }
 
+/* Skip the probed function and return its caller's @ret in x0.
+ *
+ * A function reached through an indirect call (m_show -> p->show) was entered
+ * with PSTATE.BTYPE=call.  Returning from the breakpoint with the saved LR in
+ * pc keeps that BTYPE, and on a BTI kernel the exception return then checks
+ * the return site as an indirect call target; the instruction after a call
+ * has no BTI landing pad, so the CPU raises "Oops - BTI" at m_show+0x34.
+ * A real RET does not carry BTYPE, so clear the field before the exception
+ * return, exactly as if the target had returned normally.  BTYPE is bits
+ * [11:10] of PSTATE (PSR_BTYPE_MASK). */
+static inline void susfs_kprobe_skip(struct pt_regs *regs, unsigned long ret)
+{
+#ifdef __aarch64__
+	regs->pstate &= ~(3UL << 10);
+#endif
+	regs->pc = regs->regs[30];
+	regs->regs[0] = ret;
+}
+
 #endif /* _SUSFS_KPROBE_H */

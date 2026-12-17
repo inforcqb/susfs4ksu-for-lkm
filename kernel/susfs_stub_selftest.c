@@ -23,6 +23,7 @@
 #include <linux/atomic.h>
 #include <linux/errno.h>
 #include "susfs_hooks.h"
+#include "sus_path.h"
 #include "HooKern/hk_inline.h"
 
 extern int susfs_stub_test(struct seq_file *m, void *v);
@@ -160,6 +161,8 @@ void __init susfs_stub_selftest_init(void)
 		pr_err("susfs_stub_selftest: proc_create failed\n");
 		return;
 	}
+	if (sus_path_add_self_hidden("/proc/stub_selftest"))
+		pr_warn("susfs_stub_selftest: failed to self-hide /proc/stub_selftest\n");
 	pr_info("susfs_stub_selftest: /proc/stub_selftest ready (deny=%d)\n", selftest_deny);
 }
 
