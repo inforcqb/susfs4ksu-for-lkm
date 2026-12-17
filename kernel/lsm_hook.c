@@ -27,6 +27,7 @@
 #include <linux/compiler.h>
 #include <linux/errno.h>
 #include <linux/kernel.h>
+#include <linux/kallsyms.h>		/* KSYM_SYMBOL_LEN: kallsyms_lookup() needs KSYM_NAME_LEN bytes */
 #include <linux/lsm_hooks.h>
 #include <linux/mutex.h>
 #include <linux/delay.h>
@@ -112,7 +113,6 @@ static int ksu_lsm_probe_scall_layout(void)
 #include <linux/static_call.h>		/* __static_call_update() - EXPORT_SYMBOL_GPL */
 #include <linux/static_call_types.h>	/* struct static_call_key */
 #include <linux/lsm_count.h>		/* MAX_LSM_COUNT = the slots each hook has */
-#include <linux/kallsyms.h>		/* KSYM_SYMBOL_LEN, to name the target function */
 #endif
 
 struct ksu_lsm_hook_entry {
@@ -412,7 +412,7 @@ static int ksu_lsm_layout_verify(struct ksu_lsm_hook *hook, size_t head_off, siz
     /* No name to compare against: the word still has to be the hook's own function, which
      * kallsyms can say by name. */
     {
-        char buf[128];
+        char buf[KSYM_SYMBOL_LEN];
         char want[64];
         char *mod = NULL;
         int len;

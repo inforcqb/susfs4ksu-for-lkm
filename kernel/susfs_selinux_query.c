@@ -41,6 +41,7 @@
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/cred.h>
+#include <linux/kallsyms.h>	/* KSYM_SYMBOL_LEN: kallsyms_lookup() can write KSYM_NAME_LEN bytes */
 #include <linux/gfp.h>
 #include <linux/atomic.h>
 
@@ -350,7 +351,12 @@ static bool susfs_q_pad_branches_to(unsigned long pad, unsigned long fn)
  * carry it) without having to know who hooked it first. */
 static bool susfs_q_name_has(unsigned long addr, const char *tail)
 {
-	char buf[128];
+	/* ksu_symbol_name_of() hands this buffer to kallsyms_lookup(); for a
+	 * module address module_address_lookup() strncpy()s up to
+	 * KSYM_NAME_LEN - 1 bytes into it (zero-padding the tail).  A 128-byte
+	 * buffer here was overflowed on KernelSU devices, clobbering the stack
+	 * canary and panicking at susfs_q_slot_matches+0x588. */
+	char buf[KSYM_SYMBOL_LEN];
 	char *mod = NULL;
 	int len;
 
