@@ -7,7 +7,7 @@
  * A vendor kernel's loader refuses this module for three reasons, and all three of
  * them live in the same place: the SHN_UNDEF branch of simplify_symbols().
  *
- *   1. unexported symbols (kallsyms_lookup_name, saved_boot_config, init_mm,
+ *   1. unexported symbols (kallsyms_lookup_name, init_mm,
  *      task_work_add, ...) are not in the kernel's export table at all, so
  *      resolve_symbol() fails and the loader prints "Unknown symbol ... (err -22)";
  *   2. namespaced symbols (kern_path, ihold, override_creds, ...) additionally have

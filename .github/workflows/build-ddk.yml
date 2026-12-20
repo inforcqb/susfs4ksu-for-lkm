@@ -688,7 +688,7 @@ jobs:
                    fget_raw sys_call_table compat_sys_call_table \
                    namespace_sem kallsyms_op modules_op \
                    synchronize_rcu_tasks task_work_add put_unused_fd \
-                   saved_boot_config init_mm copy_to_kernel_nofault __set_fixmap \
+                   boot_config_proc_show init_mm copy_to_kernel_nofault __set_fixmap \
                    smaps_walk_ops smaps_shmem_walk_ops pagemap_ops; do
             n=$(sym_count "$s"); printf '  %-34s %s\n' "$s" "$n"
             if [ "$n" = "0" ]; then

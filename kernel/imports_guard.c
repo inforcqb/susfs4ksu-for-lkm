@@ -2,8 +2,8 @@
 
 /* Refuse to load when the imported symbol addresses were not filled in.
  *
- * Every symbol this module imports is a strong SHN_UNDEF entry, and the kernel does not export all
- * of them (a plain `insmod` left eight of 95 unresolved on the device measured here), so the image
+ * Every symbol this guard lists is a strong SHN_UNDEF entry, and the kernel does not export all
+ * of them (a plain `insmod` left unexported names unresolved on the device measured here), so the image
  * is normally absolutized before it reaches the kernel: `ksud insmod` and the bundled susfs_insmod
  * turn each SHN_UNDEF into SHN_ABS with the address kallsyms has for that name.
  *
@@ -12,11 +12,11 @@
  * below covers three classes (measured per artifact, by aggregating every relocation that targets an
  * imported name):
  *
- *   - page-address names (ADR_PREL_PG_HI21, six of the 53): a zero overflows the relocation and the
+ *   - page-address names (ADR_PREL_PG_HI21): a zero overflows the relocation and the
  *     loader refuses the image on the kernels measured here - unless the CPU needs the A53 erratum
  *     843419 workaround, which gets an ADRP veneer pointing at the symbol instead;
- *   - branch-reached names, whose only PC-relative references are branches (43 of the 53 in the
- *     LLVM-CFI builds, 39 in the kCFI builds): a zero is NOT necessarily refused, because the loader
+ *   - branch-reached names, whose only PC-relative references are branches: a zero is NOT
+ *     necessarily refused, because the loader
  *     can answer an out-of-range branch with a PLT entry for the symbol instead, so the floor check
  *     below is what has to catch it - and in the LLVM-CFI builds it cannot, because &name for a
  *     function is a module-local stub there;
@@ -27,7 +27,7 @@
  *     or delayed_work pointer a refusal simply fails the load.
  *
  * So: check that every import below has a plausible kernel address before anything else in init
- * runs.  In the kCFI builds that covers the whole table; in the LLVM-CFI builds only the ten data
+ * runs.  In the kCFI builds that covers the whole table; in the LLVM-CFI builds only the data
  * entries, so for the branch-reached function imports the loaders and the build-time assertion of
  * every import against the target kernel's System.map are the real defence.
  * Only names present in every variant's import list are listed here - a name a variant does not
@@ -65,16 +65,13 @@
 #include "susfs_log.h"
 #include "symbol_resolver.h"
 
-/* The variable the bootconfig spoof republishes; nothing declares it in a header. */
-extern char *saved_boot_config;
-
 struct susfs_import {
     const char *name;
     const void *addr;
     /* Whether &name is the address the loader wrote into the symbol.  It is for data symbols.
      * For functions it is not, on the LLVM-CFI builds (5.10/5.15): there &f in a data initializer
      * resolves to a module-local long-branch stub, so only the objects below are cross-checked.
-     * The kCFI builds (6.1+) resolve &f to the loader's address for all 53 entries, so the same
+     * The kCFI builds (6.1+) resolve &f to the loader's address for all entries, so the same
      * check could cover them too; it stays off until a kCFI device confirms it, because a wrong
      * comparison here refuses a good load. */
     bool compare;
@@ -86,7 +83,6 @@ struct susfs_import {
 
 static const struct susfs_import susfs_imports[] = {
     /* names the loaders exist for: unexported or namespaced */
-    IMP_DATA(saved_boot_config),
     IMP_DATA(init_mm),
     IMP(kern_path),
     IMP(ihold),
@@ -153,9 +149,9 @@ static const struct susfs_import susfs_imports[] = {
 
 /* arm64 user and kernel space cannot overlap: every kernel text/data/vmalloc address on a
  * GKI build sits far above this, and a zero-filled or user-space value sits below it.
- * How much of the table this really covers depends on the variant: the 43 function entries hold a
- * module-local stub address in the LLVM-CFI builds (always above the floor, so only the 10 data
- * entries are checked there), and the loader's address in the kCFI builds (all 53 are checked). */
+ * How much of the table this really covers depends on the variant: the function entries hold a
+ * module-local stub address in the LLVM-CFI builds (always above the floor, so only the data
+ * entries are checked there), and the loader's address in the kCFI builds (all entries are checked). */
 #define SUSFS_IMPORT_ADDR_MIN 0xff00000000000000UL
 
 int susfs_imports_guard(void)
