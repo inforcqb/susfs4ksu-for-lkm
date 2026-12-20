@@ -1777,6 +1777,128 @@ code {
   font-size: 0.9em;
 }
 
+.faq-list details p a {
+  color: var(--cyan-soft);
+  border-bottom: 1px solid rgba(103, 232, 249, 0.28);
+  padding-bottom: 1px;
+}
+
+.faq-list details p a:hover {
+  border-color: var(--cyan-soft);
+}
+
+/* Known issues */
+.known-issues {
+  margin-top: 58px;
+  padding-top: 38px;
+  border-top: 1px solid var(--line);
+}
+
+.known-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 32px;
+  margin-bottom: 20px;
+}
+
+.known-head h3 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.known-head > p {
+  max-width: 560px;
+  color: var(--muted-2);
+  font-size: 11px;
+  line-height: 1.8;
+}
+
+.known-head > p a {
+  color: var(--cyan-soft);
+  border-bottom: 1px solid rgba(103, 232, 249, 0.28);
+  padding-bottom: 1px;
+}
+
+.known-head > p a:hover {
+  border-color: var(--cyan-soft);
+}
+
+.known-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.known-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.022);
+  transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
+}
+
+.known-card:hover {
+  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(251, 191, 36, 0.045);
+  transform: translateY(-2px);
+}
+
+.known-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.known-top code {
+  color: var(--amber);
+  font-size: 9.5px;
+}
+
+.known-card strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.known-card strong code {
+  color: var(--cyan-soft);
+  font-size: 0.92em;
+}
+
+.known-card small {
+  color: var(--muted-2);
+  font-size: 10px;
+  line-height: 1.75;
+}
+
+.known-card small code {
+  color: #aebbd4;
+  font-size: 0.95em;
+}
+
+@media (max-width: 900px) {
+  .known-issues {
+    margin-top: 42px;
+    padding-top: 30px;
+  }
+
+  .known-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* CTA */
 .cta-wrap {
   padding-top: 16px;
