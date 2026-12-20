@@ -406,9 +406,10 @@ MODULE_LICENSE("GPL");
  * builds from 5.10 through 6.18.
  *
  * Note this is necessary but NOT sufficient for plain insmod: further symbols we
- * reference are not in the kernel's export table in any of the six supported GKI
- * variants (kallsyms_lookup_name and friends, saved_boot_config, task_work_add, init_mm,
- * __set_fixmap, copy_to_kernel_nofault), so loading without a
+ * reference are not in the kernel's export table in any of the eight supported GKI
+ * variants (kallsyms_lookup_name and friends, task_work_add, init_mm,
+ * __set_fixmap, copy_to_kernel_nofault; saved_boot_config is resolved from the
+ * running kernel's code instead of imported), so loading without a
  * helper still needs those to be resolved at runtime.  The userspace loader
  * (tools/susfs_insmod.c) sidesteps the whole question by rewriting undefined symbols to
  * absolute addresses, exactly as KernelSU's ksud does - see README. */

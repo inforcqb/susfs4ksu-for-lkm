@@ -224,9 +224,9 @@ static u32 su_sid;
  *     exactly what we want (and what keeps the umount path WARN-free).
  * 6.18 replaced the ida with the `mnt_id_xa` xarray and that free with
  * `__xa_erase`, so there the three names are mnt_id_xa / __xa_alloc / __xa_erase.
- * None of them is exported to modules: each is looked up in kallsyms and, when
- * that fails, taken from the loader's own externs below (the same names the
- * build-time System.map gate checks), with the two sources cross-checked at init.
+ * None of them is exported to modules: each is looked up in kallsyms;
+ * __xa_alloc/__xa_erase also fall back to the loader's externs below, while
+ * mnt_id_xa is kallsyms-only so a missing name cannot fail the load.
  * Unlike ida_free(), the erase IS called from this file - by
  * sus_mount_ida_release(): an id that was allocated and not used, or the id a
  * mount used to own, has to go back to the allocator it came from.
@@ -240,7 +240,6 @@ static void *(*pfn_xa_erase)(struct xarray *xa, unsigned long index);
 static const char *sus_mount_xa_obj_src = "none";
 static const char *sus_mount_xa_alloc_src = "none";
 static const char *sus_mount_xa_erase_src = "none";
-extern struct xarray mnt_id_xa;
 extern int __xa_alloc(struct xarray *xa, u32 *id, void *entry,
                       struct xa_limit limit, gfp_t gfp);
 extern void *__xa_erase(struct xarray *xa, unsigned long index);
@@ -2048,20 +2047,12 @@ int susfs_sus_mount_init(void)
         pr_warn("sus_mount: ksu_uid_should_umount not found - falling back to the uid range check\n");
     pfn_d_path = (void *)find_kernel_symbol_exact("d_path");
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
-    void *loader_xa = (void *)&mnt_id_xa;
     void *loader_alloc = (void *)&__xa_alloc;
     void *loader_erase = (void *)&__xa_erase;
 
     sus_mount_mnt_id_xa = (struct xarray *)find_kernel_symbol_exact("mnt_id_xa");
-    if (sus_mount_mnt_id_xa) {
+    if (sus_mount_mnt_id_xa)
         sus_mount_xa_obj_src = "kallsyms";
-        if (loader_xa && loader_xa != (void *)sus_mount_mnt_id_xa)
-            pr_warn("sus_mount: mnt_id_xa: kallsyms %px != loader %px\n",
-                    sus_mount_mnt_id_xa, loader_xa);
-    } else if (loader_xa) {
-        sus_mount_mnt_id_xa = loader_xa;
-        sus_mount_xa_obj_src = "loader";
-    }
 
     pfn_xa_alloc = (void *)find_kernel_symbol_exact("__xa_alloc");
     if (pfn_xa_alloc) {
@@ -2119,7 +2110,7 @@ int susfs_sus_mount_init(void)
     SUSFS_LOGI("sus_mount: 6.18 mount-id allocator: mnt_id_xa via %s, __xa_alloc via %s, __xa_erase via %s\n",
             sus_mount_xa_obj_src, sus_mount_xa_alloc_src, sus_mount_xa_erase_src);
     if (!sus_mount_mnt_id_xa)
-        pr_warn("sus_mount: mnt_id_xa not supplied (neither kallsyms nor the loader has the name) - KSU mounts will NOT be marked, threshold stays false (feature does nothing)\n");
+        pr_warn("sus_mount: mnt_id_xa not found in kallsyms - KSU mounts will NOT be marked, threshold stays false (feature does nothing)\n");
     if (!pfn_xa_alloc)
         pr_warn("sus_mount: __xa_alloc not supplied - KSU mounts will NOT be marked, threshold stays false (feature does nothing)\n");
     if (!pfn_xa_erase)
