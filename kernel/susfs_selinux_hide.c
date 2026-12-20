@@ -35,6 +35,7 @@
 #define SUSFS_SELINUX_HIDE_MIN_UID 10000
 #define SUSFS_PER_USER_RANGE 100000
 #define SUSFS_SELINUX_SID_SCAN_INTERVAL_MS 1000
+#define SUSFS_SELINUX_SID_INITIAL_GAP 128
 
 /* Default: follow KernelSU's own switch; selinux_hide_force=1 makes the layer
  * effective even when that variable is not resolvable (older managers). */
@@ -117,6 +118,7 @@ static void susfs_selinux_sid_scan_locked(void)
 {
 	unsigned int i;
 	void *sidtab;
+	u32 sid;
 
 	if (!pfn_security_sid_to_context)
 		return;
@@ -128,10 +130,14 @@ static void susfs_selinux_sid_scan_locked(void)
 		susfs_selinux_sid_last_scanned = 0;
 	}
 
-	for (i = 0; i < 4096; i++) {
+	/* Initial SIDs are not contiguous: ids with no initial_sid_to_string
+	 * entry are unset, and sidtab_search_entry() then returns the
+	 * unlabeled fallback.  Skip those holes while we are still in the
+	 * initial range; after it, a missing SID means the tail is reached. */
+	sid = susfs_selinux_sid_last_scanned + 1;
+	for (i = 0; i < 4096; i++, sid++) {
 		char *ctx = NULL;
 		u32 len = 0;
-		u32 sid = susfs_selinux_sid_last_scanned + 1;
 		bool present;
 		int rc;
 
@@ -140,8 +146,11 @@ static void susfs_selinux_sid_scan_locked(void)
 		rcu_read_lock();
 		present = susfs_selinux_sidtab_has_sid(sidtab, sid);
 		rcu_read_unlock();
-		if (!present)
+		if (!present) {
+			if (sid <= SUSFS_SELINUX_SID_INITIAL_GAP)
+				continue;
 			break;
+		}
 		rc = susfs_selinux_sid_to_context(sid, &ctx, &len);
 		if (rc)
 			break;
