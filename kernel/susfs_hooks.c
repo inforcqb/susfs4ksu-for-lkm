@@ -350,6 +350,8 @@ extern void susfs_stub_map_files_get_link(void);
 extern unsigned long susfs_stub_map_files_get_link_tramp;
 extern void susfs_stub_proc_fd_link(void);
 extern unsigned long susfs_stub_proc_fd_link_tramp;
+extern void susfs_selinux_sid_stub(void);
+extern unsigned long susfs_selinux_sid_tramp;
 
 static long __nocfi
 susfs_proc_link_decide(struct path *path, unsigned long raw_ret,
@@ -412,7 +414,8 @@ static struct hook_target *target_of(enum susfs_hook_target target)
 	    target != SUSFS_HOOK_TARGET_PROC_FD_LINK &&
 	    target != SUSFS_HOOK_TARGET_GENERIC_SHUTDOWN_SUPER &&
 	    target != SUSFS_HOOK_TARGET_SHOW_MAP &&
-	    target != SUSFS_HOOK_TARGET_SHOW_SMAP)
+	    target != SUSFS_HOOK_TARGET_SHOW_SMAP &&
+	    target != SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID)
 		return NULL;
 	return &targets[target];
 }
@@ -505,6 +508,19 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 			return SUSFS_HOOK_INSTALL_FAILED;
 		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)h->stub, h->tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	if (h->target == SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID) {
+		unsigned long stub = (unsigned long)susfs_selinux_sid_stub;
+
+		if (!susfs_hook_engine_active())
+			return SUSFS_HOOK_INSTALL_FAILED;
+		rc = hk_inline_hook(&t->inline_hook, t->symbol, NULL, NULL,
+				    &stub, &susfs_selinux_sid_tramp);
 		if (rc)
 			return SUSFS_HOOK_INSTALL_FAILED;
 		t->backend = BACKEND_INLINE;
@@ -1098,6 +1114,7 @@ static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
 	[SUSFS_HOOK_TARGET_PATH_LOOKUPAT]		= { "path_lookupat", 37, NULL },
 	[SUSFS_HOOK_TARGET_FILENAME_LOOKUP]		= { "filename_lookup", 36, NULL },
 	[SUSFS_HOOK_TARGET_PROC_FD_LINK]		= { "proc_fd_link", SUSFS_HOOK_PROC_FD_LINK, NULL },
+	[SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID]		= { "security_context_to_sid_core", -1, NULL },
 };
 
 int susfs_hooks_init(void)

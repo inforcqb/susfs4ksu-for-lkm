@@ -185,6 +185,19 @@ static int susfs_selinux_ctx_resolve_parse(void)
 	return 0;
 }
 
+void *susfs_selinux_live_sidtab(void)
+{
+	void *policy;
+
+	if (susfs_selinux_ctx_resolve_parse() || !selinux_state_addr)
+		return NULL;
+	policy = READ_ONCE(*(void **)((char *)selinux_state_addr +
+				     off_state_policy));
+	if (!policy)
+		return NULL;
+	return READ_ONCE(*(void **)((char *)policy + off_policy_sidtab));
+}
+
 int susfs_selinux_ctx_resolve(void)
 {
 	int rc = susfs_selinux_ctx_resolve_parse();

@@ -44,6 +44,7 @@
 #include <linux/kallsyms.h>	/* KSYM_SYMBOL_LEN: kallsyms_lookup() can write KSYM_NAME_LEN bytes */
 #include <linux/gfp.h>
 #include <linux/atomic.h>
+#include <linux/spinlock.h>
 
 #include "btf_layout.h"
 #include "patch_memory.h"
@@ -99,17 +100,24 @@ static const char *const susfs_sus_type_names[] = {
 	"su", "ksu", "ksud", "magisk", "zygisk", "susfs",
 };
 
-#define SUSFS_SUS_TYPE_MAX	64
+static const char *const susfs_sus_fmts[] = {
+	"u:r:%s:s0", "u:object_r:%s:s0",
+	"u:r:%s_file:s0", "u:object_r:%s_file:s0",
+};
 
-/* Filled by susfs_selinux_sus_type_register() in the loader's process context
- * and read-only afterwards: it holds sids, nothing else. */
+#define SUSFS_SUS_TYPE_MAX	256
+
+/* Filled by susfs_selinux_sus_type_register() and incrementally by the
+ * sidtab scan work; entries are append-only and count is released after the
+ * sid store, so the hot lookup stays lockless. */
 static u32 susfs_sus_tab[SUSFS_SUS_TYPE_MAX];
 static int susfs_sus_tab_count;
+static DEFINE_SPINLOCK(susfs_sus_tab_lock);
 
 /* The compare half - upstream's susfs_is_sus_type_rcu, over sids. */
 static bool susfs_is_sus_type_rcu(u32 sid)
 {
-	int i, n = READ_ONCE(susfs_sus_tab_count);
+	int i, n = smp_load_acquire(&susfs_sus_tab_count);
 
 	for (i = 0; i < n; i++)
 		if (READ_ONCE(susfs_sus_tab[i]) == sid)
@@ -119,16 +127,54 @@ static bool susfs_is_sus_type_rcu(u32 sid)
 
 static void susfs_sus_tab_add(u32 sid)
 {
-	int i, n = susfs_sus_tab_count;
+	unsigned long flags;
+	int i, n;
 
+	spin_lock_irqsave(&susfs_sus_tab_lock, flags);
+	n = susfs_sus_tab_count;
 	for (i = 0; i < n; i++)
 		if (susfs_sus_tab[i] == sid)
-			return;
+			goto out;
 	if (n >= SUSFS_SUS_TYPE_MAX)
-		return;
+		goto out;
 	WRITE_ONCE(susfs_sus_tab[n], sid);
 	/* Publish the count last so a reader never sees a half-written row. */
 	smp_store_release(&susfs_sus_tab_count, n + 1);
+out:
+	spin_unlock_irqrestore(&susfs_sus_tab_lock, flags);
+}
+
+bool susfs_selinux_sid_is_hidden(u32 sid)
+{
+	return susfs_is_sus_type_rcu(sid);
+}
+
+void susfs_selinux_sid_add(u32 sid)
+{
+	if (sid)
+		susfs_sus_tab_add(sid);
+}
+
+bool susfs_selinux_context_base_hidden(const char *ctx)
+{
+	size_t i, j;
+
+	if (!ctx)
+		return false;
+	for (i = 0; i < ARRAY_SIZE(susfs_sus_type_names); i++) {
+		for (j = 0; j < ARRAY_SIZE(susfs_sus_fmts); j++) {
+			char base[64];
+			size_t blen;
+
+			snprintf(base, sizeof(base), susfs_sus_fmts[j],
+				 susfs_sus_type_names[i]);
+			blen = strlen(base);
+			if (!strncmp(ctx, base, blen) &&
+			    (!ctx[blen] || ctx[blen] == ':'))
+				return true;
+		}
+	}
+	return false;
 }
 
 static void susfs_sus_tab_try(const char *ctx)
@@ -147,16 +193,12 @@ static void susfs_sus_tab_try(const char *ctx)
  * device whose manager never injected that type. */
 void susfs_selinux_sus_type_register(void)
 {
-	static const char *const fmts[] = {
-		"u:r:%s:s0", "u:object_r:%s:s0",
-		"u:r:%s_file:s0", "u:object_r:%s_file:s0",
-	};
 	char ctx[64];
 	size_t i, j;
 
 	for (i = 0; i < ARRAY_SIZE(susfs_sus_type_names); i++) {
-		for (j = 0; j < ARRAY_SIZE(fmts); j++) {
-			snprintf(ctx, sizeof(ctx), fmts[j],
+		for (j = 0; j < ARRAY_SIZE(susfs_sus_fmts); j++) {
+			snprintf(ctx, sizeof(ctx), susfs_sus_fmts[j],
 				 susfs_sus_type_names[i]);
 			susfs_sus_tab_try(ctx);
 		}
