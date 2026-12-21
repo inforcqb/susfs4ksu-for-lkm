@@ -28,6 +28,8 @@ def main():
     ap.add_argument("--ko-dir", required=True, help="directory holding susfs_guard_lkm-*.ko")
     ap.add_argument("--insmod", required=True, help="path to the susfs_insmod binary")
     ap.add_argument("--tag", required=True, help="release tag, used as the module version")
+    ap.add_argument("--version-name", default="",
+                    help="module.prop version string for display; defaults to --tag")
     ap.add_argument("--out", required=True, help="output ZIP path")
     ap.add_argument("--sha", default="", help="commit the module was built from")
     ap.add_argument("--run-id", default="", help="build-lkm-ddk workflow run id")
@@ -36,9 +38,12 @@ def main():
     ap.add_argument("--kmi-override", default="",
                     help="force this packaged KMI at install/load time (one of the built KMIs)")
     args = ap.parse_args()
-    # module.prop is one key per line, so a newline in the tag would add a line of its own.
+    # module.prop is one key per line, so a newline in either would add a line of its own.
     if not args.tag or any(ord(c) < 0x20 for c in args.tag):
         raise SystemExit(f"--tag must be a non-empty single line: {args.tag!r}")
+    version = args.version_name or args.tag
+    if any(ord(c) < 0x20 for c in version):
+        raise SystemExit(f"--version-name must be a single line: {version!r}")
 
     ko_dir = Path(args.ko_dir)
     insmod = Path(args.insmod)
@@ -67,7 +72,7 @@ def main():
     module_prop = (
         "id=susfs_guard_lkm\n"
         "name=SUSFS Guard (LKM)\n"
-        f"version={args.tag}\n"
+        f"version={version}\n"
         f"versionCode={version_code}\n"
         "author=inforcqb\n"
         f"description=not loaded yet - loads the matching .ko on boot "
@@ -82,6 +87,7 @@ def main():
     provenance = {
         "repository": "https://github.com/inforcqb/susfs4ksu-lkm",
         "tag": args.tag,
+        "version_name": version,
         # The provenance has to say which source and which toolchain produced these
         # bytes; the tag alone ties the ZIP to a name, not to a tree.  Both are
         # recorded only when the caller supplies them (the host pack test does not).

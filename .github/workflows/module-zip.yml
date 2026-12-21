@@ -88,16 +88,21 @@ jobs:
               raise SystemExit(f"expected 8 digest-pinned DDK images, found {len(images)}")
           pathlib.Path("ddk-images.json").write_text(json.dumps(images, indent=2) + "\n")
           EOF
+      - name: Derive the version
+        id: ver
+        run: sh tools/version.sh >> "$GITHUB_OUTPUT"
       - name: Package module
         env:
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          VER: ${{ steps.ver.outputs.ver }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           SHA: ${{ steps.t.outputs.sha }}
           RUN: ${{ steps.t.outputs.run }}
         run: |
           set -euo pipefail
           python tools/pack_module.py --ko-dir assets --insmod assets/susfs_insmod \
-            --tag "$TAG" --sha "$SHA" --run-id "$RUN" --ddk-images ddk-images.json \
-            --out "dist/susfs_guard_lkm-module-$TAG-arm64.zip"
+            --tag "$VER" --version-name "$VERSION_NAME" --sha "$SHA" --run-id "$RUN" \
+            --ddk-images ddk-images.json \
+            --out "dist/susfs_guard_lkm-module-$VER-arm64.zip"
           ls -l dist
       # The .ko set and the loader are attached from the same build, so the release page's
       # assets are as traceable as the ZIP's provenance.json.
