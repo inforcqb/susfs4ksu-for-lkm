@@ -317,9 +317,10 @@ module_param_string(hide_name, hide_name, sizeof(hide_name), 0644);
 
 static char *dirent_tmp;
 /* no_extra=1 suppresses every /proc node the module would create; the LSM
- * replacement and dirent filter stay active. */
-static int no_extra;
-module_param(no_extra, int, 0644);
+ * replacement and dirent filter stay active.  Keep the module parameter typed
+ * bool so sysfs/parmtype report no_extra:bool. */
+static bool no_extra;
+module_param(no_extra, bool, 0644);
 
 /* Guards dirent_tmp, one global scratch buffer: the probes can fire concurrently, and without this
  * two listings compact into the same buffer and one process can get another directory's entries.
