@@ -316,11 +316,11 @@ static char hide_name[NAME_MAX + 1];
 module_param_string(hide_name, hide_name, sizeof(hide_name), 0644);
 
 static char *dirent_tmp;
-/* no_extra=1 only suppresses the /proc/susfs_path control node.  The LSM
- * replacement and the dirent filter stay active: this is the "no proc, but
- * the layer still works" switch. */
-static int no_extra;
-module_param(no_extra, int, 0644);
+/* no_extra=1 suppresses the /proc/susfs_path control node; the LSM
+ * replacement and the dirent filter stay active.  Keep the module parameter
+ * typed bool so sysfs/parmtype report no_extra:bool. */
+static bool no_extra;
+module_param(no_extra, bool, 0644);
 
 /* Guards dirent_tmp, one global scratch buffer: the probes can fire concurrently, and without this
  * two listings compact into the same buffer and one process can get another directory's entries.
