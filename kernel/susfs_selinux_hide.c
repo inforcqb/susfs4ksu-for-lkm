@@ -178,9 +178,11 @@ static int susfs_selinux_sid_register_one(u32 sid)
 		return rc;
 	hidden = ctx && susfs_selinux_context_base_hidden(ctx);
 	if (hidden) {
-		susfs_selinux_sid_add(sid);
-		SUSFS_LOGI("selinux_hide: sid=%u registered (%s)\n",
-			   sid, ctx);
+		if (!susfs_selinux_sid_is_hidden(sid)) {
+			susfs_selinux_sid_add(sid);
+			SUSFS_LOGI("selinux_hide: sid=%u registered (%s)\n",
+				   sid, ctx);
+		}
 	}
 	kfree(ctx);
 	return hidden ? 1 : 0;
