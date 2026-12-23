@@ -27,6 +27,10 @@ int susfs_security_context_sid(const char *scontext, u32 len, u32 *sid_out);
 int susfs_security_context_to_sid_force(const char *scontext, u32 len,
 					u32 def_sid, u32 *sid);
 
+/* Live sidtab pointer for the incremental SID scan worker.  The layout is
+ * resolved by susfs_selinux_ctx_resolve_parse(); NULL while unavailable. */
+void *susfs_selinux_live_sidtab(void);
+
 /* selinux_ctx_test module parameter: run one probe at load and log the result. */
 void susfs_selinux_ctx_probe(void);
 

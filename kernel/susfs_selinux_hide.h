@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * susfs_selinux_hide.h - selinux_hide entry layer (LSM replacement)
+ * susfs_selinux_hide.h - selinux_hide parser ret hook + SID table
  */
 
 #ifndef __SUSFS_SELINUX_HIDE_H

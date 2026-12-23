@@ -167,6 +167,35 @@
 #undef STUB_TRAMP
 #undef STUB_SAVE
 
+/* selinux_hide: security_context_to_sid_core() ret.  The saved window keeps
+ * the argument registers the decide reads for the version-specific sid
+ * out-pointer and force argument (5.x: x3/x6; 6.6+: x2/x5). */
+#define STUB_NAME	susfs_selinux_sid_stub
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_selinux_sid_decide
+#define STUB_TRAMP	susfs_selinux_sid_tramp
+#define STUB_SAVE	HK_SAVE_C_ONLY
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
+/* selinux_hide: security_sid_to_context() ret.  The decide rewrites the
+ * canonical string returned for a hidden SID to -EINVAL and frees it. */
+#define STUB_NAME	susfs_selinux_sid2ctx_stub
+#define STUB_KIND	STUB_KIND_RET
+#define STUB_DECIDE	susfs_selinux_sid2ctx_decide
+#define STUB_TRAMP	susfs_selinux_sid2ctx_tramp
+#define STUB_SAVE	HK_SAVE_MIN4
+#include "susfs_stub_impl.inc"
+#undef STUB_NAME
+#undef STUB_KIND
+#undef STUB_DECIDE
+#undef STUB_TRAMP
+#undef STUB_SAVE
+
 /* ---- self-test target: a module-local function, used by susfs_stub_selftest ---- */
 
 #define STUB_NAME	susfs_stub_test
