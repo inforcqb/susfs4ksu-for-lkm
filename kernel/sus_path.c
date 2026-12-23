@@ -316,9 +316,8 @@ static char hide_name[NAME_MAX + 1];
 module_param_string(hide_name, hide_name, sizeof(hide_name), 0644);
 
 static char *dirent_tmp;
-/* no_extra=1 only suppresses the /proc/susfs_path control node.  The LSM
- * replacement and the dirent filter stay active: this is the "no proc, but
- * the layer still works" switch. */
+/* no_extra=1 suppresses every /proc node the module would create; the LSM
+ * replacement and dirent filter stay active. */
 static int no_extra;
 module_param(no_extra, int, 0644);
 
@@ -537,7 +536,7 @@ static bool sus_path_is_hidden(u64 ino, const char *name)
 }
 
 /* The same predicate as sus_path_is_hidden(), for the pre-emission layer in
- * sus_dirent.c.  no_extra does not gate it: it only suppresses the control node. */
+ * sus_dirent.c.  no_extra suppresses proc nodes, not this filter. */
 bool sus_path_dirent_hidden(u64 ino, const char *name)
 {
 
@@ -1365,6 +1364,11 @@ int sus_path_rule_match(const struct susfs_create_view *v,
 bool sus_path_rules_present(void)
 {
     return READ_ONCE(sus_path_count) > 0;
+}
+
+bool sus_path_no_extra(void)
+{
+    return READ_ONCE(no_extra) != 0;
 }
 
 /* The create-family fast path only cares about operator rules.  Self-protect entries keep the
@@ -2285,7 +2289,7 @@ static void sus_path_hooks_arm(void)
      * Nothing else is needed: entry-layer hooks matched the caller's path STRING, which the LSM
      * match already covers more thoroughly, and a hook that cannot fire reads as coverage - so
      * those layers are DELETED, not disabled (see the note above sus_path_init()).
-     * no_extra only suppresses the /proc/susfs_path node; it does not gate these layers.
+     * no_extra suppresses every proc node; it does not gate these layers.
      *
      * The listing filter rides a tracepoint it does not own (the stat family registers it), so a
      * failed registration there would leave this layer silently dead: that is not checked from here
@@ -3404,12 +3408,12 @@ int sus_path_init(void)
      * ENOENT for it must not exist.  It has to be created before susfs_self_hide_nodes() runs,
      * which is why it is here and not in susfs_main.c - that list is registered after every
      * layer's own init, so paths resolve. */
-    if (susfs_control_node_allowed() && !READ_ONCE(no_extra)) {
+    if (susfs_control_node_allowed()) {
         sus_path_node_entry = proc_create("susfs_path", 0777, NULL, &sus_path_proc_ops);
         if (!sus_path_node_entry)
             pr_warn("sus_path: proc_create(susfs_path) failed - the listing stays reachable through the hide_list parameter\n");
     } else if (READ_ONCE(no_extra)) {
-        SUSFS_LOGI("sus_path: /proc/susfs_path not created (no_extra=1); LSM/dirent stay active\n");
+        SUSFS_LOGI("sus_path: all /proc nodes suppressed (no_extra=1)\n");
     } else {
         SUSFS_LOGI("sus_path: /proc/susfs_path not created (expose_proc=%d lsm=%d)\n",
                 (int)susfs_expose_proc, (int)sus_path_lsm_active());

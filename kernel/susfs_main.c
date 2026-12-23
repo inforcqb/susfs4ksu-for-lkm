@@ -67,7 +67,7 @@ void susfs_self_hide_nodes(void)
 {
     int i;
 
-    if (!susfs_expose_proc)
+    if (!susfs_expose_proc || sus_path_no_extra())
         return;
 
     for (i = 0; i < susfs_self_hide_paths_count; i++) {
