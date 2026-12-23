@@ -71,6 +71,7 @@ enum susfs_hook_target {
 	SUSFS_HOOK_TARGET_FILENAME_LOOKUP,	/* fs/namei.c filename_lookup */
 	SUSFS_HOOK_TARGET_PROC_FD_LINK,		/* fs/proc/fd.c proc_fd_link */
 	SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID,	/* security_context_to_sid_core ret */
+	SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX,	/* security_sid_to_context ret */
 	SUSFS_HOOK_TARGET_COUNT
 };
 

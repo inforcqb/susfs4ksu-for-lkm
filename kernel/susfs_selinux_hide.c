@@ -2,15 +2,14 @@
 /*
  * susfs_selinux_hide.c - selinux_hide parser ret hook + SID table registration.
  *
- * The default SELinux parser runs first; a ret hook on
- * security_context_to_sid_core() compares the returned SID against the
- * hidden-SID table.  With selinux_hide_sync_register=1 (the default) a miss
- * classifies that SID synchronously before returning, so the first occurrence
- * is refused; with 0 it only wakes the background worker.  The worker
- * periodically reverse-looks-up new sidtab entries with
- * security_sid_to_context(), matches the base context (ignoring MLS
- * categories), and appends matched SIDs to the table.  The legacy LSM
- * setxattr/post_setxattr/setprocattr replacements are retired.
+ * At install time a full sidtab scan fills the hidden-SID table.  Then two
+ * ret hooks run: security_context_to_sid_core() compares the returned SID
+ * against that table (with selinux_hide_sync_register=1, a miss classifies
+ * the SID synchronously before returning; with 0 it wakes the worker), and
+ * security_sid_to_context() suppresses canonical strings for hidden SIDs.
+ * The worker periodically reverse-looks-up new sidtab entries, matches the
+ * base context (ignoring MLS categories), and appends matched SIDs.  The
+ * legacy LSM setxattr/post_setxattr/setprocattr replacements are retired.
  */
 
 #include <linux/kernel.h>
@@ -62,6 +61,11 @@ static struct susfs_hook susfs_selinux_sid_hook = {
 	.owner = "selinux_hide",
 	.name = "security_context_to_sid_core",
 	.target = SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID,
+};
+static struct susfs_hook susfs_selinux_sid2ctx_hook = {
+	.owner = "selinux_hide",
+	.name = "security_sid_to_context",
+	.target = SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX,
 };
 
 static DEFINE_MUTEX(susfs_selinux_sid_scan_lock);
@@ -304,10 +308,60 @@ susfs_selinux_sid_decide(unsigned long *saved)
 	return ret;
 }
 
+/* Reverse lookup (sid -> context): hide a canonical string for a hidden SID,
+ * including a SID that was just created by the forward parser.  This covers
+ * selinuxfs /context and procattr reads and lets the worker keep using the
+ * unhooked security_sid_to_context_force() path. */
+long __visible __nocfi noinline
+susfs_selinux_sid2ctx_decide(unsigned long *saved)
+{
+	long ret = (long)saved[20];
+	char **ctxp;
+	u32 *lenp;
+	u32 sid;
+	char *ctx;
+	bool known;
+	bool added = false;
+
+	if (ret || !susfs_selinux_hide_armed() ||
+	    !susfs_selinux_app_id())
+		return ret;
+	if (susfs_selinux_has_effective_cap())
+		return ret;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+	sid = (u32)saved[1];
+	ctxp = (char **)saved[2];
+	lenp = (u32 *)saved[3];
+#else
+	sid = (u32)saved[0];
+	ctxp = (char **)saved[1];
+	lenp = (u32 *)saved[2];
+#endif
+	known = susfs_selinux_sid_is_hidden(sid);
+	if (!known) {
+		if (!ctxp || !*ctxp ||
+		    !susfs_selinux_context_base_hidden(*ctxp))
+			return ret;
+		susfs_selinux_sid_add(sid);
+		known = true;
+		added = true;
+	}
+	ctx = (ctxp && *ctxp) ? *ctxp : NULL;
+	if (ctxp)
+		*ctxp = NULL;
+	if (lenp)
+		*lenp = 0;
+	kfree(ctx);
+	if (added)
+		SUSFS_LOGI("selinux_hide: sid=%u registered by reverse lookup\n",
+			   sid);
+	return -EINVAL;
+}
+
 static int susfs_selinux_sid_worker_init(void)
 {
 	pfn_security_sid_to_context = (void *)find_kernel_symbol_exact_any(
-		"security_sid_to_context");
+		"security_sid_to_context_force");
 	pfn_sidtab_search_entry = (void *)find_kernel_symbol_exact_any(
 		"sidtab_search_entry");
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
@@ -328,8 +382,9 @@ static int susfs_selinux_sid_worker_init(void)
 	susfs_selinux_sid_worker_inited = true;
 
 	mutex_lock(&susfs_selinux_sid_scan_lock);
-	if (susfs_selinux_hide_armed())
-		susfs_selinux_sid_scan_locked();
+	/* Full initial scan at install time, independent of the late-armed
+	 * hide switch, so the table is ready for the reverse hook too. */
+	susfs_selinux_sid_scan_locked();
 	mutex_unlock(&susfs_selinux_sid_scan_lock);
 
 	WRITE_ONCE(susfs_selinux_sid_worker_ready, true);
@@ -395,6 +450,13 @@ int susfs_selinux_hide_init(void)
 		susfs_selinux_sid_worker_exit();
 		return ret;
 	}
+	ret = susfs_hook_register(&susfs_selinux_sid2ctx_hook);
+	if (ret) {
+		SUSFS_LOGI("selinux_hide: sid2ctx hook failed %d\n", ret);
+		susfs_hook_unregister(&susfs_selinux_sid_hook);
+		susfs_selinux_sid_worker_exit();
+		return ret;
+	}
 	SUSFS_LOGI("selinux_hide: armed (parser sid table, app id >= %d, "
 		   "force=%d, sync=%d, ksu flag=%s)\n",
 		   SUSFS_SELINUX_HIDE_MIN_UID, (int)susfs_selinux_hide_force,
@@ -410,6 +472,7 @@ int susfs_selinux_hide_init(void)
 void susfs_selinux_hide_exit(void)
 {
 	susfs_selinux_sid_worker_exit();
+	susfs_hook_unregister(&susfs_selinux_sid2ctx_hook);
 	susfs_hook_unregister(&susfs_selinux_sid_hook);
 	susfs_selinux_query_exit();
 }
