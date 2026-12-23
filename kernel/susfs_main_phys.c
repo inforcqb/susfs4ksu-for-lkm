@@ -113,7 +113,7 @@ void susfs_relabel_control_nodes(void)
 #else
     int i, found = 0, changed = 0;
 
-    if (!susfs_expose_proc)
+    if (!susfs_expose_proc || sus_path_no_extra())
         return;
     /* No KernelSU, no ksu_file label.  That label exists so the KernelSU predicate's set
      * (shell, the manager, su-granted apps) may read the nodes; without the predicate there is

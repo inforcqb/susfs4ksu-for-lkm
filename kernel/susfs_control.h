@@ -6,13 +6,16 @@
 #include "sus_path.h"
 #include "susfs_main_data.h"	/* susfs_expose_proc (D layer) */
 
-/* Whether a 0777 /proc/susfs_* control node may be created.  Two independent conditions, neither optional: susfs_expose_proc
- * (the operator opted in) and sus_path_lsm_active() (with 0777 DAC passes every caller, so only the LSM layer can still
- * answer ENOENT for an app).  This gates node CREATION ONLY, never hook registration: an earlier revision returned early from
- * the feature inits on !susfs_expose_proc, which silently disabled sus_kstat's tracepoint and kretprobe. */
+/* Whether a /proc/susfs_* control node may be created.  Three independent
+ * conditions, none optional: susfs_expose_proc (operator opted in),
+ * !sus_path_no_extra() (no_extra suppresses every proc node), and
+ * sus_path_lsm_active() (0777 DAC passes every caller, so only the LSM layer
+ * can answer ENOENT for an app).  Gates node CREATION ONLY, never hook
+ * registration. */
 static inline bool susfs_control_node_allowed(void)
 {
-	return susfs_expose_proc && sus_path_lsm_active();
+	return susfs_expose_proc && !sus_path_no_extra() &&
+	       sus_path_lsm_active();
 }
 
 #endif /* __SUSFS_CONTROL_H */
