@@ -156,6 +156,10 @@ void __init susfs_stub_selftest_init(void)
 			got, got == 1003 ? "ok" : "FAIL");
 	}
 
+	if (sus_path_no_extra()) {
+		pr_info("susfs_stub_selftest: /proc/stub_selftest not created (no_extra=1)\n");
+		return;
+	}
 	selftest_node = proc_create("stub_selftest", 0444, NULL, &selftest_ops);
 	if (!selftest_node) {
 		pr_err("susfs_stub_selftest: proc_create failed\n");
