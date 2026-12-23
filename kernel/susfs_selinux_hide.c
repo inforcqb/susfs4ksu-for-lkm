@@ -3,12 +3,14 @@
  * susfs_selinux_hide.c - selinux_hide parser ret hook + SID table registration.
  *
  * The default SELinux parser runs first; a ret hook on
- * security_context_to_sid_core() only compares the returned SID against the
- * hidden-SID table.  A miss wakes a background worker (non-blocking) which
- * reverse-looks-up new sidtab entries with security_sid_to_context(), matches
- * the base context (ignoring MLS categories), and appends matched SIDs to the
- * table for the next lookup.  The legacy LSM setxattr/post_setxattr/setprocattr
- * replacements are retired.
+ * security_context_to_sid_core() compares the returned SID against the
+ * hidden-SID table.  With selinux_hide_sync_register=1 (the default) a miss
+ * classifies that SID synchronously before returning, so the first occurrence
+ * is refused; with 0 it only wakes the background worker.  The worker
+ * periodically reverse-looks-up new sidtab entries with
+ * security_sid_to_context(), matches the base context (ignoring MLS
+ * categories), and appends matched SIDs to the table.  The legacy LSM
+ * setxattr/post_setxattr/setprocattr replacements are retired.
  */
 
 #include <linux/kernel.h>
@@ -23,6 +25,7 @@
 #include <linux/slab.h>
 #include <linux/capability.h>
 #include <linux/rcupdate.h>
+#include <linux/atomic.h>
 
 #include "symbol_resolver.h"
 #include "susfs_selinux_ctx.h"
@@ -36,11 +39,19 @@
 #define SUSFS_PER_USER_RANGE 100000
 #define SUSFS_SELINUX_SID_SCAN_INTERVAL_MS 1000
 #define SUSFS_SELINUX_SID_INITIAL_GAP 128
+#define SUSFS_SELINUX_SID_NEG_CACHE 64
 
 /* Default: follow KernelSU's own switch; selinux_hide_force=1 makes the layer
  * effective even when that variable is not resolvable (older managers). */
 static bool susfs_selinux_hide_force;
 module_param_named(selinux_hide_force, susfs_selinux_hide_force, bool, 0644);
+
+/* Default: on a hidden-SID table miss, classify the just-created SID
+ * synchronously before returning so the first occurrence is refused.  Set to
+ * 0 to keep the original notify-only asynchronous behavior. */
+static bool susfs_selinux_hide_sync_register = true;
+module_param_named(selinux_hide_sync_register,
+		   susfs_selinux_hide_sync_register, bool, 0644);
 
 static bool *pfn_ksu_selinux_hide_running;
 
@@ -59,6 +70,8 @@ static struct delayed_work susfs_selinux_sid_periodic_work;
 static bool susfs_selinux_sid_worker_ready;
 static bool susfs_selinux_sid_worker_inited;
 static u32 susfs_selinux_sid_last_scanned;
+static u32 susfs_selinux_sid_neg_cache[SUSFS_SELINUX_SID_NEG_CACHE];
+static atomic_t susfs_selinux_sid_neg_next = ATOMIC_INIT(0);
 static void *susfs_selinux_last_sidtab;
 static void *pfn_security_sid_to_context;
 static void *pfn_sidtab_search_entry;
@@ -114,6 +127,65 @@ susfs_selinux_sidtab_has_sid(void *sidtab, u32 sid)
 	return entry && READ_ONCE(*(u32 *)entry) == sid;
 }
 
+static bool susfs_selinux_sid_neg_cached(u32 sid)
+{
+	unsigned int i;
+
+	if (!sid)
+		return false;
+	for (i = 0; i < ARRAY_SIZE(susfs_selinux_sid_neg_cache); i++)
+		if (READ_ONCE(susfs_selinux_sid_neg_cache[i]) == sid)
+			return true;
+	return false;
+}
+
+static void susfs_selinux_sid_neg_cache_add(u32 sid)
+{
+	unsigned int idx;
+
+	if (!sid)
+		return;
+	idx = (unsigned int)atomic_inc_return(&susfs_selinux_sid_neg_next) &
+	      (ARRAY_SIZE(susfs_selinux_sid_neg_cache) - 1);
+	WRITE_ONCE(susfs_selinux_sid_neg_cache[idx], sid);
+}
+
+static void susfs_selinux_sid_neg_cache_clear(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(susfs_selinux_sid_neg_cache); i++)
+		WRITE_ONCE(susfs_selinux_sid_neg_cache[i], 0);
+	atomic_set(&susfs_selinux_sid_neg_next, 0);
+}
+
+/* Classify one SID synchronously.  Returns 1 when it matched the hidden base
+ * context (and was added to the table), 0 when it is a normal context, and a
+ * negative errno when the primitive is not ready or conversion failed.  This
+ * runs in the parser ret hook, so it must not sleep: security_sid_to_context()
+ * uses GFP_ATOMIC and RCU internally. */
+static int susfs_selinux_sid_register_one(u32 sid)
+{
+	char *ctx = NULL;
+	u32 len = 0;
+	bool hidden;
+	int rc;
+
+	if (!sid || !pfn_security_sid_to_context)
+		return -ENOENT;
+	rc = susfs_selinux_sid_to_context(sid, &ctx, &len);
+	if (rc)
+		return rc;
+	hidden = ctx && susfs_selinux_context_base_hidden(ctx);
+	if (hidden) {
+		susfs_selinux_sid_add(sid);
+		SUSFS_LOGI("selinux_hide: sid=%u registered (%s)\n",
+			   sid, ctx);
+	}
+	kfree(ctx);
+	return hidden ? 1 : 0;
+}
+
 static void susfs_selinux_sid_scan_locked(void)
 {
 	unsigned int i;
@@ -128,6 +200,7 @@ static void susfs_selinux_sid_scan_locked(void)
 	if (sidtab != susfs_selinux_last_sidtab) {
 		susfs_selinux_last_sidtab = sidtab;
 		susfs_selinux_sid_last_scanned = 0;
+		susfs_selinux_sid_neg_cache_clear();
 	}
 
 	/* Initial SIDs are not contiguous: ids with no initial_sid_to_string
@@ -136,8 +209,6 @@ static void susfs_selinux_sid_scan_locked(void)
 	 * initial range; after it, a missing SID means the tail is reached. */
 	sid = susfs_selinux_sid_last_scanned + 1;
 	for (i = 0; i < 4096; i++, sid++) {
-		char *ctx = NULL;
-		u32 len = 0;
 		bool present;
 		int rc;
 
@@ -151,15 +222,9 @@ static void susfs_selinux_sid_scan_locked(void)
 				continue;
 			break;
 		}
-		rc = susfs_selinux_sid_to_context(sid, &ctx, &len);
-		if (rc)
+		rc = susfs_selinux_sid_register_one(sid);
+		if (rc < 0)
 			break;
-		if (ctx && susfs_selinux_context_base_hidden(ctx)) {
-			susfs_selinux_sid_add(sid);
-			SUSFS_LOGI("selinux_hide: sid=%u registered (%s)\n",
-				   sid, ctx);
-		}
-		kfree(ctx);
 		susfs_selinux_sid_last_scanned = sid;
 	}
 }
@@ -215,6 +280,23 @@ susfs_selinux_sid_decide(unsigned long *saved)
 		if (susfs_selinux_has_effective_cap())
 			return ret;
 		return -EINVAL;
+	}
+	if (READ_ONCE(susfs_selinux_hide_sync_register)) {
+		if (sid > READ_ONCE(susfs_selinux_sid_last_scanned) &&
+		    !susfs_selinux_sid_neg_cached(sid)) {
+			int rc = susfs_selinux_sid_register_one(sid);
+
+			if (rc > 0) {
+				if (susfs_selinux_has_effective_cap())
+					return ret;
+				return -EINVAL;
+			}
+			if (!rc)
+				susfs_selinux_sid_neg_cache_add(sid);
+			else
+				susfs_selinux_sid_notify();
+		}
+		return ret;
 	}
 	susfs_selinux_sid_notify();
 	return ret;
@@ -298,25 +380,28 @@ int susfs_selinux_hide_init(void)
 		SUSFS_LOGI("selinux_hide: ksu_selinux_hide_running not found; "
 			   "enable with selinux_hide_force=1\n");
 
+	/* Registration worker first so the synchronous miss path has its
+	 * reverse-lookup primitive resolved before the parser ret hook arms. */
+	susfs_selinux_sid_worker_init();
+
 	/* The SID table is the hot decision; the parser ret hook only compares
-	 * the SID the default parser returned.  Registration is a background
-	 * sidtab reverse lookup. */
+	 * the SID the default parser returned.  A miss either classifies the new
+	 * SID synchronously (default) or wakes the background worker. */
 	ret = susfs_hook_register(&susfs_selinux_sid_hook);
 	if (ret) {
 		SUSFS_LOGI("selinux_hide: sid parser hook failed %d\n", ret);
+		susfs_selinux_sid_worker_exit();
 		return ret;
 	}
 	SUSFS_LOGI("selinux_hide: armed (parser sid table, app id >= %d, "
-		   "force=%d, ksu flag=%s)\n",
+		   "force=%d, sync=%d, ksu flag=%s)\n",
 		   SUSFS_SELINUX_HIDE_MIN_UID, (int)susfs_selinux_hide_force,
+		   (int)susfs_selinux_hide_sync_register,
 		   pfn_ksu_selinux_hide_running ? "found" : "missing");
 	/* Prototype only: selinux_ctx_test=1 logs a forced context->sid parse. */
 	susfs_selinux_ctx_probe();
 	/* Query half: selinuxfs context/access/status. */
 	susfs_selinux_query_init();
-	/* Registration worker: initial sidtab reverse scan, then periodic and
-	 * notify-triggered scans. */
-	susfs_selinux_sid_worker_init();
 	return 0;
 }
 
