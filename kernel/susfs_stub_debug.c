@@ -127,6 +127,10 @@ static const struct proc_ops debug_ops = {
 
 void __init susfs_stub_debug_init(void)
 {
+	if (sus_path_no_extra()) {
+		pr_info("susfs_stub_debug: /proc/stub_debug not created (no_extra=1)\n");
+		return;
+	}
 	debug_node = proc_create("stub_debug", 0644, NULL, &debug_ops);
 	if (!debug_node)
 		pr_err("susfs_stub_debug: proc_create failed\n");
