@@ -51,6 +51,14 @@ static int create_view_decide(struct susfs_create_view *v,
 	v->self_protect = m.self_protect;
 	v->pending = m.pending;
 	*d = susfs_create_decide_core(v);
+	/* Keep the create view interface unchanged; a rule marked procfs at
+	 * write/resolve time maps a hidden create to ENOENT at this layer. */
+	if (m.procfs &&
+	    (d->action == SUSFS_CREATE_HIDE ||
+	     d->action == SUSFS_CREATE_HIDE_NEW)) {
+		d->err = -ENOENT;
+		d->need_parent_permission = false;
+	}
 	return 0;
 }
 
@@ -99,7 +107,9 @@ int susfs_create_name_hidden(int dfd, const char __user *path,
 	int err = 0;
 	int rc;
 
-	if (!sus_path_user_rules_present())
+	/* Self-protect rules (the module's own proc nodes) also need the create
+	 * family to answer ENOENT instead of filename_create()'s EEXIST. */
+	if (!sus_path_rules_present())
 		return 0;
 
 	op = susfs_create_vfs_begin(dfd, path, &rc);
