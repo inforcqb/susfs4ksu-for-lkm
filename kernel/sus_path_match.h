@@ -18,6 +18,7 @@ struct sus_path_match {
 	bool ordinary_rule;
 	bool self_protect;
 	bool pending;
+	bool procfs;
 };
 
 /* Match an already-resolved create target against the registered SUS_PATH rules.

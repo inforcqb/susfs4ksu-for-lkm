@@ -38,6 +38,7 @@
 #include <linux/spinlock.h>
 #include <linux/namei.h>
 #include <linux/fs.h>
+#include <linux/magic.h>
 #include <linux/mount.h>
 #include <linux/file.h>
 #include <linux/fcntl.h>
@@ -147,6 +148,9 @@ struct sus_path_entry {
     /* One of the module's own control nodes (/proc/susfs_*): hidden from every
      * non-root caller, not only apps - see sus_path_entry_gate(e, NULL). */
     bool self_protect;
+    /* Set when this rule is written/resolved on procfs; the create gate
+     * answers an existing hidden procfs entry as ENOENT. */
+    bool procfs;
     /* Pre-relax mode, 0 = this rule did not touch it (sus_path_relax_mode()). */
     umode_t orig_mode;
 };
@@ -684,6 +688,7 @@ static int sus_path_resolve_pending(void)
             slot->sb = inode->i_sb;
             slot->dev = (u64)inode->i_sb->s_dev;
             slot->ino = (u64)inode->i_ino;
+            slot->procfs = inode->i_sb->s_magic == PROC_SUPER_MAGIC;
             strscpy(slot->name, name, sizeof(slot->name));
             slot->inode = inode;
             inode = NULL;               /* the table holds the reference now */
@@ -1335,6 +1340,8 @@ int sus_path_rule_match(const struct susfs_create_view *v,
                 continue;
             out->rule_matched = true;
             out->pending = true;
+            if (e->procfs)
+                out->procfs = true;
             if (e->self_protect)
                 out->self_protect = true;
             else
@@ -1349,6 +1356,8 @@ int sus_path_rule_match(const struct susfs_create_view *v,
         if (e->dev != v->s_dev || e->ino != v->ino)
             continue;
         out->rule_matched = true;
+        if (e->procfs)
+            out->procfs = true;
         if (e->self_protect)
             out->self_protect = true;
         else
@@ -3018,6 +3027,7 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
             cur->sb = e->sb;
             cur->dev = e->dev;
             cur->ino = e->ino;
+            cur->procfs = e->procfs;
             strscpy(cur->name, e->name, sizeof(cur->name));
             /* e was armed before publish: its inode points at our i_op copy and e->orig_iop
              * holds the original.  The copy now belongs to cur, so the original must move with
@@ -3074,6 +3084,7 @@ static int sus_path_add_hidden_ex(const char *path, bool self_protect)
     e->sb = inode->i_sb;
     e->dev = (u64)inode->i_sb->s_dev;
     e->ino = (u64)inode->i_ino;
+    e->procfs = inode->i_sb->s_magic == PROC_SUPER_MAGIC;
     e->inode = inode;
     e->self_protect = self_protect;
     ihold(inode);
@@ -3587,6 +3598,7 @@ void sus_path_supercall(unsigned int cmd, void __user **arg)
         e->sb = inode->i_sb;
         e->dev = (u64)inode->i_sb->s_dev;
         e->ino = (u64)inode->i_ino;
+        e->procfs = inode->i_sb->s_magic == PROC_SUPER_MAGIC;
         e->inode = inode;
         ihold(inode);
         if (sus_path_iop_arm(e))
