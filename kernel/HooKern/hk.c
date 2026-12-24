@@ -14,6 +14,7 @@
 #include <linux/printk.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/atomic.h>
 
 #include "hk.h"
 #include "hk_ptr.h"
@@ -26,6 +27,7 @@
 
 static struct hk_cfg g_cfg;
 static bool g_exiting;
+static atomic_t g_exit_fail = ATOMIC_INIT(0);
 
 /*
  * the body of a function whose address was taken is named name$type on a clang cfi
@@ -77,7 +79,7 @@ static unsigned long __nocfi hk_resolve_cfi(const char *name)
 	unsigned long addr = 0;
 
 	/* asking hk_resolve here would ask this function again */
-	if (g_cfg.resolve && !g_exiting)
+	if (g_cfg.resolve)
 		addr = g_cfg.resolve(name);
 	if (!addr || !hk_ker_addr_ok(addr))
 		return 0;
@@ -90,7 +92,7 @@ __nocfi noinline unsigned long hk_resolve(const char *name)
 
 	if (!name)
 		return 0;
-	if (g_cfg.resolve && !g_exiting) {
+	if (g_cfg.resolve) {
 		addr = g_cfg.resolve(name);
 		if (addr && hk_ker_addr_ok(addr))
 			return addr;
@@ -208,11 +210,10 @@ __nocfi noinline void hk_wait_tasks_rcu(void)
 void hk_exit(void)
 {
 	/*
-	 * called by hk_exit_block in a loop, so a restore that failed is retried.
-	 * the flag keeps the injected resolver out of the retry, a consumer that
-	 * tears its resolver down before hk_exit_block would otherwise resolve
-	 * through a freed pointer, and it is what makes a clean shutdown
-	 * initialize again instead of -EALREADY
+	 * Called by hk_exit_block in a loop, so a restore that failed is retried.
+	 * g_exiting marks the teardown window until hk_exit_block finishes and
+	 * lets hk_init reinitialize after a clean shutdown; the resolver stays
+	 * usable during teardown so RCU/BBM cleanup can still resolve symbols.
 	 */
 	g_exiting = true;
 	hk_sighook_exit();
@@ -221,6 +222,19 @@ void hk_exit(void)
 	hk_ptr_exit();
 	hk_inline_exit();
 	pr_info("[lkmhook] exit\n");
+}
+
+void hk_exit_fail(int count)
+{
+	if (count)
+		atomic_add(count, &g_exit_fail);
+}
+
+unsigned int hk_exit_failed(void)
+{
+	int n = atomic_read(&g_exit_fail);
+
+	return n > 0 ? (unsigned int)n : 0;
 }
 
 /*
@@ -243,13 +257,15 @@ void hk_exit_block(void)
 		 */
 		left = hk_inline_pending() + hk_ptr_pending() +
 		       hk_kprobe_pending() + hk_kretprobe_pending() +
-		       hk_redir_pending() + hk_redir_inflight();
+		       hk_redir_pending() + hk_redir_inflight() +
+		       hk_exit_failed();
 		if (!left)
 			break;
 		pr_warn("[lkmhook] exit blocked, %u hook(s) still live\n", left);
 		ssleep(60);
 		hk_inline_exit();
 		hk_ptr_exit();
+		hk_kprobe_exit();
 		hk_kretprobe_exit();
 	}
 	pr_info("[lkmhook] exit clean\n");
