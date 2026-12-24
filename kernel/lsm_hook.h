@@ -74,10 +74,10 @@ struct ksu_lsm_hook {
  * path is security_add_hooks()), made coherent by text patching + RCU synchronization. */
 
 int ksu_lsm_hook(struct ksu_lsm_hook *hook);
-void ksu_lsm_unhook(struct ksu_lsm_hook *hook);
+int ksu_lsm_unhook(struct ksu_lsm_hook *hook);
 
 int ksu_register_lsm_hook(struct ksu_lsm_hook *hook);
-void ksu_unregister_lsm_hook(struct ksu_lsm_hook *hook);
+int ksu_unregister_lsm_hook(struct ksu_lsm_hook *hook);
 
 void ksu_lsm_hook_init(void);
 void ksu_lsm_hook_exit(void);

@@ -88,6 +88,7 @@ void susfs_hook_engine_exit(void)
 	if (!susfs_hk_inited)
 		return;
 	hk_exit();
+	hk_exit_block();
 	susfs_hk_inited = false;
 }
 
