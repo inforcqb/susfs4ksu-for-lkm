@@ -320,6 +320,7 @@ static int __init susfs_init(void)
         if (susfs_load_plan[i].id != i) {
             pr_err("susfs_guard_lkm: load plan entry %d names layer %d - refusing to load\n",
                    i, susfs_load_plan[i].id);
+            susfs_hook_engine_exit();
             return -EINVAL;
         }
     }
@@ -330,6 +331,7 @@ static int __init susfs_init(void)
         ret = susfs_load_layer(susfs_load_plan[i].id, susfs_load_plan[i].fatal);
         if (ret) {
             susfs_layers_down(SUSFS_L_COUNT - 1);
+            susfs_hook_engine_exit();
             return ret;
         }
     }
