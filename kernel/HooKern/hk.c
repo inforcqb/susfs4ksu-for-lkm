@@ -14,6 +14,7 @@
 #include <linux/printk.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/atomic.h>
 
 #include "hk.h"
 #include "hk_ptr.h"
@@ -26,6 +27,7 @@
 
 static struct hk_cfg g_cfg;
 static bool g_exiting;
+static atomic_t g_exit_fail = ATOMIC_INIT(0);
 
 /*
  * the body of a function whose address was taken is named name$type on a clang cfi
@@ -223,6 +225,19 @@ void hk_exit(void)
 	pr_info("[lkmhook] exit\n");
 }
 
+void hk_exit_fail(int count)
+{
+	if (count)
+		atomic_add(count, &g_exit_fail);
+}
+
+unsigned int hk_exit_failed(void)
+{
+	int n = atomic_read(&g_exit_fail);
+
+	return n > 0 ? (unsigned int)n : 0;
+}
+
 /*
  * rmmod unmaps module text and data as soon as the exit path returns, and the
  * entry of a hook that could not be restored still branches into the trampoline
@@ -243,13 +258,15 @@ void hk_exit_block(void)
 		 */
 		left = hk_inline_pending() + hk_ptr_pending() +
 		       hk_kprobe_pending() + hk_kretprobe_pending() +
-		       hk_redir_pending() + hk_redir_inflight();
+		       hk_redir_pending() + hk_redir_inflight() +
+		       hk_exit_failed();
 		if (!left)
 			break;
 		pr_warn("[lkmhook] exit blocked, %u hook(s) still live\n", left);
 		ssleep(60);
 		hk_inline_exit();
 		hk_ptr_exit();
+		hk_kprobe_exit();
 		hk_kretprobe_exit();
 	}
 	pr_info("[lkmhook] exit clean\n");

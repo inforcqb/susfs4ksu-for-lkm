@@ -350,6 +350,7 @@ int hk_kprobe_remove(struct hk_kprobe *h)
 	struct hk_kprobe_node *node;
 	struct hk_kprobe_node *found = NULL;
 	unsigned long flags;
+	int rc;
 
 	if (!h)
 		return -EINVAL;
@@ -369,8 +370,16 @@ int hk_kprobe_remove(struct hk_kprobe *h)
 		return 0;
 
 	/* unregister sleeps, it stays outside the list lock */
+	rc = hk_kprobe_drop(h);
+	if (rc) {
+		/* Keep the node tracked so the exit sweep can retry the drop. */
+		spin_lock_irqsave(&g_kprobe_lock, flags);
+		list_add(&found->list, &g_kprobes);
+		spin_unlock_irqrestore(&g_kprobe_lock, flags);
+		return rc;
+	}
 	kfree(found);
-	return hk_kprobe_drop(h);
+	return 0;
 }
 
 int hk_kprobe_clear_blacklist(void)
@@ -458,6 +467,7 @@ void hk_kprobe_exit(void)
 	struct hk_kprobe_node *tmp;
 	LIST_HEAD(pending);
 	unsigned long flags;
+	unsigned int stuck = 0;
 
 	/* take the list off the lock first, unregister sleeps */
 	spin_lock_irqsave(&g_kprobe_lock, flags);
@@ -465,13 +475,21 @@ void hk_kprobe_exit(void)
 	spin_unlock_irqrestore(&g_kprobe_lock, flags);
 
 	list_for_each_entry_safe(node, tmp, &pending, list) {
-		if (hk_kprobe_drop(node->hook))
-			g_kprobe_stuck++;
+		if (hk_kprobe_drop(node->hook)) {
+			list_del(&node->list);
+			spin_lock_irqsave(&g_kprobe_lock, flags);
+			list_add_tail(&node->list, &g_kprobes);
+			spin_unlock_irqrestore(&g_kprobe_lock, flags);
+			stuck++;
+			continue;
+		}
 		list_del(&node->list);
 		kfree(node);
 	}
 
-	hk_kprobe_restore_blacklist();
+	WRITE_ONCE(g_kprobe_stuck, stuck);
+	if (!stuck)
+		hk_kprobe_restore_blacklist();
 }
 
 unsigned int hk_kprobe_pending(void)
