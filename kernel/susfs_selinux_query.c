@@ -602,8 +602,9 @@ static void susfs_q_maint_work_fn(struct work_struct *work)
 {
 	bool running = susfs_selinux_ksu_hide_running();
 
-	if (!susfs_q_ptr_installed(susfs_q_context_slot,
-				   (void *)susfs_q_write_context) && running) {
+	if (running &&
+	    !susfs_q_ptr_installed(susfs_q_context_slot,
+				   (void *)susfs_q_write_context)) {
 		if (++susfs_q_maint_true_streak >= 2) {
 			susfs_q_maint_true_streak = 0;
 			SUSFS_LOGI("selinux_query: re-arming query hooks after KSU re-enabled selinux_hide\n");
