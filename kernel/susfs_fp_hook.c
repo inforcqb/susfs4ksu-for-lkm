@@ -228,10 +228,29 @@ static bool fp_pad_required(const struct susfs_fp_hook *h, int cnr)
 	return false;
 }
 
+static int fp_restore_native(struct susfs_fp_hook *h)
+{
+	int err;
+
+	if (h->nr < 0 || !sys_call_table_ptr)
+		return 0;
+	err = ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
+			     sizeof(h->orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
+	if (err) {
+		pr_warn("susfs_fp: nr %d native rollback failed %d\n", h->nr, err);
+		return err;
+	}
+	if (READ_ONCE(sys_call_table_ptr[h->nr]) != h->orig) {
+		pr_warn("susfs_fp: nr %d native rollback did not stick\n", h->nr);
+		return -EIO;
+	}
+	return 0;
+}
+
 int susfs_fp_install(struct susfs_fp_hook *h)
 {
 	susfs_syscall_fn_t old;
-	int cnr, err;
+	int cnr, err, rb;
 	bool native_done = false, compat_done = false;
 
 	if (h->installed)
@@ -318,9 +337,15 @@ int susfs_fp_install(struct susfs_fp_hook *h)
 			} else if (cold == compat_wrapper) {
 				pr_warn("susfs_fp: %s: compat entry %d already points at our wrapper - stale from a previous load, refusing to recurse\n",
 					h->name, cnr);
-				if (native_done)
-					ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
-						       sizeof(h->orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
+				if (native_done) {
+					rb = fp_restore_native(h);
+					if (rb) {
+						/* The native table still points at our wrapper; keep
+						 * installed set so a later remove can retry. */
+						h->installed = true;
+						return rb;
+					}
+				}
 				return -EINVAL;
 			} else {
 				h->orig_compat = cold;
@@ -331,9 +356,13 @@ int susfs_fp_install(struct susfs_fp_hook *h)
 						     compat_wrapper, cold);
 				if (err) {
 					/* Keep the two tables consistent rather than half-armed. */
-					if (native_done)
-						ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
-							       sizeof(h->orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
+					if (native_done) {
+						rb = fp_restore_native(h);
+						if (rb) {
+							h->installed = true;
+							return rb;
+						}
+					}
 					return err;
 				}
 				compat_done = true;
@@ -358,47 +387,78 @@ int susfs_fp_install(struct susfs_fp_hook *h)
 	return 0;
 }
 
-void susfs_fp_remove(struct susfs_fp_hook *h)
+int susfs_fp_remove(struct susfs_fp_hook *h)
 {
 	susfs_syscall_fn_t compat_wrapper;
-	bool native_ours = true;
-	int cnr, err;
+	int cnr, err, rc = 0;
 
-	if (!h->installed || !sys_call_table_ptr)
-		return;
+	if (!h || !h->installed)
+		return 0;
+	if (!sys_call_table_ptr) {
+		pr_warn("susfs_fp: %s: sys_call_table missing, keeping installed\n",
+			h->name);
+		return -ENOENT;
+	}
 
 	cnr = fp_compat_nr(h);
 	compat_wrapper = h->wrapper_compat ? h->wrapper_compat : h->wrapper;
 
-	if (h->nr >= 0 && READ_ONCE(sys_call_table_ptr[h->nr]) != h->wrapper) {
-		pr_warn("susfs_fp: nr %d is not ours any more, leaving the native entry alone\n",
-			h->nr);
-		native_ours = false;
+	if (h->nr >= 0) {
+		if (READ_ONCE(sys_call_table_ptr[h->nr]) == h->wrapper) {
+			err = ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
+					     sizeof(h->orig),
+					     KSU_PATCH_TEXT_FLUSH_DCACHE);
+			if (err) {
+				pr_warn("susfs_fp: nr %d restore failed %d\n",
+					h->nr, err);
+				rc = err;
+			} else if (READ_ONCE(sys_call_table_ptr[h->nr]) != h->orig) {
+				pr_warn("susfs_fp: nr %d restore did not stick\n",
+					h->nr);
+				rc = -EIO;
+			} else {
+				pr_info("susfs_fp: nr %d (%s) disarmed, entry %px restored\n",
+					h->nr, h->name, (void *)h->orig);
+			}
+		} else {
+			pr_warn("susfs_fp: nr %d is not ours any more, leaving the native entry alone\n",
+				h->nr);
+		}
 	}
 
-	if (cnr >= 0 && compat_sys_call_table_ptr && h->orig_compat &&
+	if (cnr >= 0 && compat_sys_call_table_ptr &&
 	    READ_ONCE(compat_sys_call_table_ptr[cnr]) == compat_wrapper) {
-		err = ksu_patch_text(&compat_sys_call_table_ptr[cnr], &h->orig_compat,
-				     sizeof(h->orig_compat), KSU_PATCH_TEXT_FLUSH_DCACHE);
-		if (err)
-			pr_warn("susfs_fp: %s: compat entry %d restore failed %d\n",
-				h->name, cnr, err);
-		else
-			pr_info("susfs_fp: %s: compat entry %d restored\n", h->name, cnr);
+		if (!h->orig_compat) {
+			pr_warn("susfs_fp: %s: compat entry %d has no saved original\n",
+				h->name, cnr);
+			if (!rc)
+				rc = -EINVAL;
+		} else {
+			err = ksu_patch_text(&compat_sys_call_table_ptr[cnr],
+					     &h->orig_compat,
+					     sizeof(h->orig_compat),
+					     KSU_PATCH_TEXT_FLUSH_DCACHE);
+			if (err) {
+				pr_warn("susfs_fp: %s: compat entry %d restore failed %d\n",
+					h->name, cnr, err);
+				if (!rc)
+					rc = err;
+			} else if (READ_ONCE(compat_sys_call_table_ptr[cnr]) !=
+				   h->orig_compat) {
+				pr_warn("susfs_fp: %s: compat entry %d restore did not stick\n",
+					h->name, cnr);
+				if (!rc)
+					rc = -EIO;
+			} else {
+				pr_info("susfs_fp: %s: compat entry %d restored\n",
+					h->name, cnr);
+			}
+		}
 	}
 
-	/* nr < 0 means there is no native entry: only the compat one above was ours. */
-	if (h->nr >= 0 && native_ours) {
-		err = ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
-				     sizeof(h->orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
-		if (err)
-			pr_warn("susfs_fp: nr %d restore failed %d\n", h->nr, err);
-		else
-			pr_info("susfs_fp: nr %d (%s) disarmed, entry %px restored\n",
-				h->nr, h->name, (void *)h->orig);
-	}
-
-	h->installed = false;
+	if (!rc)
+		h->installed = false;
+	return rc;
 }
 
 /* Wait until nothing can be inside a wrapper before the module text goes away.
