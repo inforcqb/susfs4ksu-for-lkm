@@ -30,6 +30,7 @@
 #include "susfs_selinux_ctx.h"
 #include "susfs_selinux_hide.h"
 #include "susfs_selinux_query.h"
+#include "ksu_allow_gate.h"
 #include "susfs_hooks.h"
 #include "susfs_log.h"
 
@@ -411,7 +412,9 @@ static bool susfs_selinux_hide_enabled(void)
 }
 
 /* Exported to the query layer so both halves of selinux_hide answer to the
- * same switch and the same app id test. */
+ * same switch and the same app/trusted-uid gate.  A caller is hidden when it
+ * has an app uid (per-user 10000..99999) and KernelSU does not allow it; the
+ * manager and su-granted apps pass through with the real context. */
 bool susfs_selinux_hide_armed(void)
 {
 	return susfs_selinux_hide_enabled();
@@ -419,8 +422,10 @@ bool susfs_selinux_hide_armed(void)
 
 bool susfs_selinux_app_id(void)
 {
-	return current_uid().val % SUSFS_PER_USER_RANGE >=
-	       SUSFS_SELINUX_HIDE_MIN_UID;
+	uid_t uid = current_uid().val;
+
+	return uid % SUSFS_PER_USER_RANGE >= SUSFS_SELINUX_HIDE_MIN_UID &&
+	       !susfs_ksu_allow_current();
 }
 
 int susfs_selinux_hide_init(void)
@@ -457,9 +462,9 @@ int susfs_selinux_hide_init(void)
 		susfs_selinux_sid_worker_exit();
 		return ret;
 	}
-	SUSFS_LOGI("selinux_hide: armed (parser sid table, app id >= %d, "
+	SUSFS_LOGI("selinux_hide: armed (parser sid table, trusted-uid gate, "
 		   "force=%d, sync=%d, ksu flag=%s)\n",
-		   SUSFS_SELINUX_HIDE_MIN_UID, (int)susfs_selinux_hide_force,
+		   (int)susfs_selinux_hide_force,
 		   (int)susfs_selinux_hide_sync_register,
 		   pfn_ksu_selinux_hide_running ? "found" : "missing");
 	/* Prototype only: selinux_ctx_test=1 logs a forced context->sid parse. */

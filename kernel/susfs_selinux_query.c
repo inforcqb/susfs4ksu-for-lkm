@@ -223,8 +223,9 @@ static bool susfs_context_hidden(const char *ctx, size_t len)
 /* u32, not bool: xchg() has no 1-byte form on arm64. */
 static u32 susfs_q_registered;
 
-/* Only apps see the fake answers, and only while selinux_hide is armed - the
- * same gate the setxattr/setprocattr slots use. */
+/* Only app uids outside KernelSU's allowlist see the fake answers, and only
+ * while selinux_hide is armed - the same gate the parser hooks use; the
+ * manager and su-granted apps are allowed through. */
 static inline bool susfs_query_gate(void)
 {
 	return susfs_selinux_app_id() && susfs_selinux_hide_armed();
