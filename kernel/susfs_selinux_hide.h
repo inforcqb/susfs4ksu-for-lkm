@@ -15,6 +15,7 @@ void susfs_selinux_hide_exit(void);
  * app uid outside KernelSU's allowlist, and either selinux_hide_force or
  * KernelSU's switch. */
 bool susfs_selinux_hide_armed(void);
+bool susfs_selinux_ksu_hide_running(void);
 bool susfs_selinux_app_id(void);
 
 #endif /* __SUSFS_SELINUX_HIDE_H */

@@ -404,11 +404,17 @@ static void susfs_selinux_sid_worker_exit(void)
 	susfs_selinux_sid_worker_inited = false;
 }
 
+bool susfs_selinux_ksu_hide_running(void)
+{
+	return pfn_ksu_selinux_hide_running &&
+	       READ_ONCE(*pfn_ksu_selinux_hide_running);
+}
+
 static bool susfs_selinux_hide_enabled(void)
 {
 	if (susfs_selinux_hide_force)
 		return true;
-	return pfn_ksu_selinux_hide_running && *pfn_ksu_selinux_hide_running;
+	return susfs_selinux_ksu_hide_running();
 }
 
 /* Exported to the query layer so both halves of selinux_hide answer to the

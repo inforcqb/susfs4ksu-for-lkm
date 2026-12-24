@@ -45,6 +45,8 @@
 #include <linux/gfp.h>
 #include <linux/atomic.h>
 #include <linux/spinlock.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 
 #include "btf_layout.h"
 #include "patch_memory.h"
@@ -91,6 +93,12 @@ static struct page *susfs_q_fake_status;
 static bool susfs_q_context_ok;
 static bool susfs_q_access_ok;
 static bool susfs_q_status_ok;
+
+#define SUSFS_Q_MAINT_INTERVAL_MS 10000
+static struct delayed_work susfs_q_maint_work;
+static bool susfs_q_maint_work_inited;
+static bool susfs_q_maint_stopping;
+static unsigned int susfs_q_maint_true_streak;
 
 /* The registration input.  Each name is tried as a domain and as an object
  * type, with and without the _file suffix, so a manager that injects
@@ -386,6 +394,19 @@ static bool susfs_q_pad_branches_to(unsigned long pad, unsigned long fn)
 	return fn && susfs_q_pad_target(pad) == fn;
 }
 
+static bool susfs_q_ptr_installed(void *slot, void *fn)
+{
+	unsigned long actual;
+
+	if (!slot || !fn)
+		return false;
+	actual = READ_ONCE(*(unsigned long *)slot);
+	if (!actual)
+		return false;
+	return actual == (unsigned long)fn ||
+	       susfs_q_pad_branches_to(actual, (unsigned long)fn);
+}
+
 /* Is @addr a function whose kallsyms name carries @tail?  KernelSU replaces
  * these very slots with my_write_context/my_write_access/
  * my_sel_open_handle_status, so on a device the entry is somebody else's
@@ -488,7 +509,7 @@ static bool susfs_q_find_fops_open(unsigned long ops, size_t *out)
 	return found;
 }
 
-static void susfs_q_arm_context_access(void)
+static void susfs_q_arm_context(void)
 {
 	unsigned long write_op = find_kernel_symbol_exact_any("write_op");
 
@@ -501,32 +522,51 @@ static void susfs_q_arm_context_access(void)
 			       SUSFS_SEL_CONTEXT_INO;
 	if (!*susfs_q_context_slot ||
 	    !susfs_q_slot_matches(susfs_q_context_slot, "sel_write_context",
-				      "write_context"))
-		goto access;
+				  "write_context"))
+		return;
 	susfs_q_context_orig = *susfs_q_context_slot;
 	if (susfs_q_patch(susfs_q_context_slot, (void *)susfs_q_write_context)) {
 		susfs_q_context_orig = NULL;
+		susfs_q_context_ok = false;
 	} else {
 		susfs_q_context_ok = true;
 		SUSFS_LOGI("selinux_query: context hooked (%pS -> %pS)\n",
-			   (void *)susfs_q_context_orig, (void *)susfs_q_write_context);
+			   (void *)susfs_q_context_orig,
+			   (void *)susfs_q_write_context);
+	}
+}
+
+static void susfs_q_arm_access(void)
+{
+	unsigned long write_op = find_kernel_symbol_exact_any("write_op");
+
+	if (!write_op) {
+		pr_warn("susfs_guard_lkm: selinux_query: write_op not found\n");
+		return;
 	}
 
-access:
 	susfs_q_access_slot = (susfs_write_op_fn *)write_op +
 			      SUSFS_SEL_ACCESS_INO;
 	if (!*susfs_q_access_slot ||
 	    !susfs_q_slot_matches(susfs_q_access_slot, "sel_write_access",
-				      "write_access"))
+				  "write_access"))
 		return;
 	susfs_q_access_orig = *susfs_q_access_slot;
 	if (susfs_q_patch(susfs_q_access_slot, (void *)susfs_q_write_access)) {
 		susfs_q_access_orig = NULL;
+		susfs_q_access_ok = false;
 	} else {
 		susfs_q_access_ok = true;
 		SUSFS_LOGI("selinux_query: access hooked (%pS -> %pS)\n",
-			   (void *)susfs_q_access_orig, (void *)susfs_q_write_access);
+			   (void *)susfs_q_access_orig,
+			   (void *)susfs_q_write_access);
 	}
+}
+
+static void susfs_q_arm_context_access(void)
+{
+	susfs_q_arm_context();
+	susfs_q_arm_access();
 }
 
 static void susfs_q_arm_status(void)
@@ -558,6 +598,34 @@ static void susfs_q_arm_status(void)
 		   (void *)susfs_q_status_open_orig, (void *)susfs_q_open_status);
 }
 
+static void susfs_q_maint_work_fn(struct work_struct *work)
+{
+	bool running = susfs_selinux_ksu_hide_running();
+
+	if (!susfs_q_ptr_installed(susfs_q_context_slot,
+				   (void *)susfs_q_write_context) && running) {
+		if (++susfs_q_maint_true_streak >= 2) {
+			susfs_q_maint_true_streak = 0;
+			SUSFS_LOGI("selinux_query: re-arming query hooks after KSU re-enabled selinux_hide\n");
+			if (!susfs_q_ptr_installed(susfs_q_context_slot,
+						   (void *)susfs_q_write_context))
+				susfs_q_arm_context();
+			if (!susfs_q_ptr_installed(susfs_q_access_slot,
+						   (void *)susfs_q_write_access))
+				susfs_q_arm_access();
+			if (!susfs_q_ptr_installed(susfs_q_status_open_slot,
+						   (void *)susfs_q_open_status))
+				susfs_q_arm_status();
+		}
+	} else {
+		susfs_q_maint_true_streak = 0;
+	}
+
+	if (!READ_ONCE(susfs_q_maint_stopping))
+		schedule_delayed_work(&susfs_q_maint_work,
+				      msecs_to_jiffies(SUSFS_Q_MAINT_INTERVAL_MS));
+}
+
 int susfs_selinux_query_init(void)
 {
 	/* The hidden table is filled here, in the loader's process context, when
@@ -573,6 +641,13 @@ int susfs_selinux_query_init(void)
 	susfs_q_arm_context_access();
 	susfs_q_arm_status();
 
+	WRITE_ONCE(susfs_q_maint_stopping, false);
+	susfs_q_maint_true_streak = 0;
+	INIT_DELAYED_WORK(&susfs_q_maint_work, susfs_q_maint_work_fn);
+	susfs_q_maint_work_inited = true;
+	schedule_delayed_work(&susfs_q_maint_work,
+			      msecs_to_jiffies(SUSFS_Q_MAINT_INTERVAL_MS));
+
 	if (!susfs_q_context_ok && !susfs_q_access_ok && !susfs_q_status_ok) {
 		SUSFS_LOGI("selinux_query: nothing armed\n");
 		return -ENOENT;
@@ -584,6 +659,11 @@ int susfs_selinux_query_init(void)
 
 void susfs_selinux_query_exit(void)
 {
+	if (susfs_q_maint_work_inited) {
+		WRITE_ONCE(susfs_q_maint_stopping, true);
+		cancel_delayed_work_sync(&susfs_q_maint_work);
+		susfs_q_maint_work_inited = false;
+	}
 	if (susfs_q_context_ok && susfs_q_context_orig) {
 		if (susfs_q_patch(susfs_q_context_slot, (void *)susfs_q_context_orig))
 			pr_warn("susfs_guard_lkm: selinux_query: context restore failed\n");
