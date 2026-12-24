@@ -898,7 +898,13 @@ static int raw_lsm_install(struct susfs_hook *h)
 
 static void raw_lsm_uninstall(struct susfs_hook *h)
 {
-	ksu_unregister_lsm_hook(h->lsm);
+	int rc;
+
+	while ((rc = ksu_unregister_lsm_hook(h->lsm))) {
+		pr_warn("susfs_hooks: %s lsm restore failed %d, retrying\n",
+			h->name ? h->name : "?", rc);
+		ssleep(60);
+	}
 	h->installed = false;
 	h->backend = SUSFS_HOOK_BACKEND_NONE;
 }
