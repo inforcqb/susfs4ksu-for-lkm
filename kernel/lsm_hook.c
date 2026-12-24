@@ -1590,22 +1590,25 @@ out_unlock:
     return ret;
 }
 
-void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
+int ksu_lsm_unhook(struct ksu_lsm_hook *hook)
 {
     void **slot;
+
+    if (!hook)
+        return -EINVAL;
     mutex_lock(&ksu_lsm_hook_lock);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
     if (!hook->entry || !hook->scall) {
         mutex_unlock(&ksu_lsm_hook_lock);
-        return;
+        return 0;
     }
     if (hook->insert) {
 
         if (ksu_lsm_hook_update_scall(hook->scall, hook->original)) {
             pr_err("lsm_hook: failed to restore the static call for %s\n", hook->head_name ?: "unknown");
             mutex_unlock(&ksu_lsm_hook_lock);
-            return;
+            return -EIO;
         }
         SUSFS_LOGI("lsm_hook: insert static call slot (selinux) for %s restored to %px\n",
                 hook->head_name ?: "unknown", hook->original);
@@ -1614,20 +1617,20 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
         if (ksu_lsm_hook_patch_slot(slot, hook->original)) {
             pr_err("lsm_hook: failed to restore %s\n", hook->head_name ?: "unknown");
             mutex_unlock(&ksu_lsm_hook_lock);
-            return;
+            return -EFAULT;
         }
         if (ksu_lsm_hook_update_scall(hook->scall, hook->original)) {
             if (ksu_lsm_hook_patch_slot(slot, hook->replacement))
                 pr_err("lsm_hook: failed to reapply %s after static call restore failure\n", hook->head_name ?: "unknown");
             mutex_unlock(&ksu_lsm_hook_lock);
-            return;
+            return -EIO;
         }
         SUSFS_LOGI("lsm_hook: restored %s hook slot %px to %px\n", hook->head_name ?: "unknown", slot, hook->original);
     }
 #else
     if (!hook->entry) {
         mutex_unlock(&ksu_lsm_hook_lock);
-        return;
+        return 0;
     }
 
     if (hook->entry == &hook->list) {
@@ -1635,7 +1638,7 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
          * replace-mode hook that found its head empty; both unlink through list.pprev. */
         if (ksu_lsm_hook_remove_head(hook)) {
             mutex_unlock(&ksu_lsm_hook_lock);
-            return;
+            return -EIO;
         }
     } else {
         slot = (void **)((char *)hook->entry + hook->hook_offset);
@@ -1643,7 +1646,7 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
         if (ksu_lsm_hook_patch_slot(slot, hook->original)) {
             pr_err("lsm_hook: failed to restore %s\n", hook->head_name ?: "unknown");
             mutex_unlock(&ksu_lsm_hook_lock);
-            return;
+            return -EFAULT;
         }
         SUSFS_LOGI("lsm_hook: restored %s hook slot %px to %px\n", hook->head_name ?: "unknown", slot, hook->original);
     }
@@ -1661,6 +1664,7 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
      * other hook operation, while the node/slot is already unlinked above and only a task
      * already inside the replacement can still be there. */
     ksu_lsm_hook_drain();
+    return 0;
 }
 
 /* Wait until nothing can still be inside a replacement function.
@@ -1713,9 +1717,9 @@ int ksu_register_lsm_hook(struct ksu_lsm_hook *hook)
     return ksu_lsm_hook(hook);
 }
 
-void ksu_unregister_lsm_hook(struct ksu_lsm_hook *hook)
+int ksu_unregister_lsm_hook(struct ksu_lsm_hook *hook)
 {
-    ksu_lsm_unhook(hook);
+    return ksu_lsm_unhook(hook);
 }
 
 /* Whether the table the hook insertion actually walks can be resolved at all: the < 6.12
@@ -1769,15 +1773,25 @@ void ksu_lsm_hook_init(void)
 void ksu_lsm_hook_exit(void)
 {
     struct ksu_lsm_hook *hooks[ARRAY_SIZE(ksu_lsm_hook_entries)];
-    int count;
+    int count, live;
     int i;
 
-    mutex_lock(&ksu_lsm_hook_lock);
-    count = ksu_lsm_hook_count;
-    for (i = 0; i < count; i++)
-        hooks[i] = ksu_lsm_hook_entries[i].hook;
-    mutex_unlock(&ksu_lsm_hook_lock);
+    for (;;) {
+        mutex_lock(&ksu_lsm_hook_lock);
+        count = ksu_lsm_hook_count;
+        for (i = 0; i < count; i++)
+            hooks[i] = ksu_lsm_hook_entries[i].hook;
+        mutex_unlock(&ksu_lsm_hook_lock);
+        if (!count)
+            break;
 
-    for (i = count - 1; i >= 0; i--)
-        ksu_lsm_unhook(hooks[i]);
+        live = 0;
+        for (i = count - 1; i >= 0; i--)
+            if (ksu_lsm_unhook(hooks[i]))
+                live++;
+        if (!live)
+            break;
+        pr_warn("lsm_hook: %d hook(s) still tracked, retrying\n", live);
+        ssleep(60);
+    }
 }
