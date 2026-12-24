@@ -47,6 +47,7 @@
 #include <linux/spinlock.h>
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
+#include <linux/delay.h>
 
 #include "btf_layout.h"
 #include "patch_memory.h"
@@ -54,6 +55,7 @@
 #include "susfs_selinux_ctx.h"
 #include "susfs_selinux_hide.h"
 #include "susfs_selinux_query.h"
+#include "susfs_core.h"
 #include "susfs_log.h"
 
 /* selinuxfs inode numbers: write_op[] is indexed by i_ino directly. */
@@ -665,22 +667,51 @@ void susfs_selinux_query_exit(void)
 		cancel_delayed_work_sync(&susfs_q_maint_work);
 		susfs_q_maint_work_inited = false;
 	}
-	if (susfs_q_context_ok && susfs_q_context_orig) {
-		if (susfs_q_patch(susfs_q_context_slot, (void *)susfs_q_context_orig))
-			pr_warn("susfs_guard_lkm: selinux_query: context restore failed\n");
-		susfs_q_context_ok = false;
+	while (susfs_q_context_ok) {
+		if (!susfs_q_context_orig) {
+			pr_warn("susfs_guard_lkm: selinux_query: context restore has no original\n");
+			ssleep(60);
+			continue;
+		}
+		if (!susfs_q_patch(susfs_q_context_slot,
+				   (void *)susfs_q_context_orig)) {
+			susfs_q_context_ok = false;
+			break;
+		}
+		pr_warn("susfs_guard_lkm: selinux_query: context restore failed, retrying\n");
+		ssleep(60);
 	}
-	if (susfs_q_access_ok && susfs_q_access_orig) {
-		if (susfs_q_patch(susfs_q_access_slot, (void *)susfs_q_access_orig))
-			pr_warn("susfs_guard_lkm: selinux_query: access restore failed\n");
-		susfs_q_access_ok = false;
+	while (susfs_q_access_ok) {
+		if (!susfs_q_access_orig) {
+			pr_warn("susfs_guard_lkm: selinux_query: access restore has no original\n");
+			ssleep(60);
+			continue;
+		}
+		if (!susfs_q_patch(susfs_q_access_slot,
+				   (void *)susfs_q_access_orig)) {
+			susfs_q_access_ok = false;
+			break;
+		}
+		pr_warn("susfs_guard_lkm: selinux_query: access restore failed, retrying\n");
+		ssleep(60);
 	}
-	if (susfs_q_status_ok && susfs_q_status_open_orig) {
-		if (susfs_q_patch(susfs_q_status_open_slot,
-				  (void *)susfs_q_status_open_orig))
-			pr_warn("susfs_guard_lkm: selinux_query: status restore failed\n");
-		susfs_q_status_ok = false;
+	while (susfs_q_status_ok) {
+		if (!susfs_q_status_open_orig) {
+			pr_warn("susfs_guard_lkm: selinux_query: status restore has no original\n");
+			ssleep(60);
+			continue;
+		}
+		if (!susfs_q_patch(susfs_q_status_open_slot,
+				   (void *)susfs_q_status_open_orig)) {
+			susfs_q_status_ok = false;
+			break;
+		}
+		pr_warn("susfs_guard_lkm: selinux_query: status restore failed, retrying\n");
+		ssleep(60);
 	}
+	/* No slot points into this module any more; wait for an in-flight
+	 * context/access/status handler before the module text is unmapped. */
+	susfs_wait_for_readers();
 	/* The fake page may still be in an app's filp->private_data or mapped
 	 * through mmap(), and nothing here can prove otherwise, so it stays
 	 * allocated: one page per load is cheaper than a use-after-free. */
