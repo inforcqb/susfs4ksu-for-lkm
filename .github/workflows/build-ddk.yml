@@ -994,8 +994,7 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
-        # The commit count in the version needs the whole history and git describe
-        # needs the tags; a shallow clone has neither.
+        # The version needs the tags and the whole history to count; a shallow clone has neither.
         with:
           fetch-depth: 0
 
@@ -1047,11 +1046,9 @@ jobs:
           pathlib.Path("ddk-images.json").write_text(json.dumps(images, indent=2) + "\n")
           EOF
 
-      # The version is the nearest tag, the running commit count and the short commit, so a
-      # build between releases says how far past the last tag it is (v2.4.0-r9-689-ee27224) and
-      # a build on a tag reads as that tag.  tools/version.sh is the one place that derives it;
-      # module-zip.yml uses the same script for the release ZIP.  The filename-safe "ver" has no
-      # spaces or slashes, so the output path is always a file, never a directory.
+      # The version is the newest release tag, the total commit count and the short commit
+      # (v2.4.0-r9-1094-692f8d2); see tools/version.sh.  The filename-safe "ver" has no spaces or
+      # slashes, so the output path is always a file, never a directory.
       - name: Derive the version
         id: ver
         run: sh tools/version.sh >> "$GITHUB_OUTPUT"

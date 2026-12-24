@@ -88,21 +88,26 @@ jobs:
               raise SystemExit(f"expected 8 digest-pinned DDK images, found {len(images)}")
           pathlib.Path("ddk-images.json").write_text(json.dumps(images, indent=2) + "\n")
           EOF
-      - name: Derive the version
-        id: ver
-        run: sh tools/version.sh >> "$GITHUB_OUTPUT"
+      # The checkout is the release's own tree, so nothing here may need a file or an option that an
+      # older tag does not have: the count and the commit are read with git, and --version-name is
+      # passed only to a packer that knows it.  --tag stays the release tag, which is what
+      # provenance.json records.
       - name: Package module
         env:
-          VER: ${{ steps.ver.outputs.ver }}
-          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
           SHA: ${{ steps.t.outputs.sha }}
           RUN: ${{ steps.t.outputs.run }}
         run: |
           set -euo pipefail
+          build="$(git rev-list --count "$SHA")-$(git rev-parse --short "$SHA")"
+          name=()
+          if grep -q -- '--version-name' tools/pack_module.py; then
+            name=(--version-name "$TAG ($build)")
+          fi
           python tools/pack_module.py --ko-dir assets --insmod assets/susfs_insmod \
-            --tag "$VER" --version-name "$VERSION_NAME" --sha "$SHA" --run-id "$RUN" \
+            --tag "$TAG" "${name[@]}" --sha "$SHA" --run-id "$RUN" \
             --ddk-images ddk-images.json \
-            --out "dist/susfs_guard_lkm-module-$VER-arm64.zip"
+            --out "dist/susfs_guard_lkm-module-$TAG-$build-arm64.zip"
           ls -l dist
       # The .ko set and the loader are attached from the same build, so the release page's
       # assets are as traceable as the ZIP's provenance.json.
