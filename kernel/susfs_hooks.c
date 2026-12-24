@@ -855,8 +855,15 @@ static int raw_fp_install(struct susfs_hook *h)
 	if (!h->fp)
 		return SUSFS_HOOK_INSTALL_FAILED;
 	rc = susfs_fp_install(h->fp);
-	if (rc)
+	if (rc) {
+		/* A failed rollback can leave our wrapper in the table.  Keep the
+		 * hook marked installed so the exit path retries the restore. */
+		if (h->fp->installed) {
+			h->installed = true;
+			h->backend = SUSFS_HOOK_BACKEND_FP;
+		}
 		return SUSFS_HOOK_INSTALL_FAILED;
+	}
 	h->installed = true;
 	h->backend = SUSFS_HOOK_BACKEND_FP;
 	return SUSFS_HOOK_OK;
@@ -864,7 +871,13 @@ static int raw_fp_install(struct susfs_hook *h)
 
 static void raw_fp_uninstall(struct susfs_hook *h)
 {
-	susfs_fp_remove(h->fp);
+	int rc;
+
+	while ((rc = susfs_fp_remove(h->fp))) {
+		pr_warn("susfs_hooks: %s fp restore failed %d, retrying\n",
+			h->name ? h->name : "?", rc);
+		ssleep(60);
+	}
 	h->installed = false;
 	h->backend = SUSFS_HOOK_BACKEND_NONE;
 }
@@ -901,6 +914,10 @@ static int raw_install_auto(struct susfs_hook *h)
 		rc = raw_fp_install(h);
 		if (!rc)
 			return SUSFS_HOOK_OK;
+		/* Do not fall back to probes while an FP wrapper may still be
+		 * live; the caller must take this hook down through unregister. */
+		if (h->installed)
+			return SUSFS_HOOK_INSTALL_FAILED;
 		if (!h->probes)
 			return SUSFS_HOOK_INSTALL_FAILED;
 		rc = raw_probes_install(h);
