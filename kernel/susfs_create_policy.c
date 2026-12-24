@@ -107,6 +107,13 @@ int susfs_create_name_hidden(int dfd, const char __user *path,
 	int err = 0;
 	int rc;
 
+	/* The create gate exists for the app-visible answer on a hidden name.
+	 * Init/zygote/system_server (and every caller below the app uid range)
+	 * create during boot: a permanently registered self-protect rule must not
+	 * turn each of their mkdirat/mknodat/symlinkat/linkat into a path lookup. */
+	if (current_uid().val < 10000)
+		return 0;
+
 	/* Self-protect rules (the module's own proc nodes) also need the create
 	 * family to answer ENOENT instead of filename_create()'s EEXIST. */
 	if (!sus_path_rules_present())
