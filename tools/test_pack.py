@@ -62,6 +62,16 @@ def main():
         with zipfile.ZipFile(d / "older.zip") as z:
             assert "3 arm64 KMIs, 5.4-6.6" in z.read("module.prop").decode()
 
+        # provenance.json holds a git tag or null, never the build string that names the ZIP.
+        for tag, recorded in (("v0.0.0-r1", '"tag": "v0.0.0-r1"'), ("", '"tag": null')):
+            subprocess.run([sys.executable, str(ROOT / "tools/pack_module.py"),
+                            "--ko-dir", str(d), "--insmod", str(d / "susfs_insmod"),
+                            "--tag", tag, "--version-name", "v0.0.0-r1 (7-abc1234)",
+                            "--out", str(d / "build.zip")], check=True)
+            with zipfile.ZipFile(d / "build.zip") as z:
+                assert "version=v0.0.0-r1 (7-abc1234)\n" in z.read("module.prop").decode()
+                assert recorded in z.read("provenance.json").decode()
+
         # What the caller gets wrong has to fail loudly, not land in the ZIP.
         def run(ko_dir, tag="v0.0.0-test"):
             return subprocess.run([sys.executable, str(ROOT / "tools/pack_module.py"),
@@ -71,6 +81,8 @@ def main():
 
         r = run(d, tag="v1\nid=evil")
         assert r.returncode != 0 and "single line" in r.stderr, r.stderr
+        r = run(d, tag="")
+        assert r.returncode != 0 and "non-empty" in r.stderr, r.stderr
         bogus = d / "bogus"
         bogus.mkdir()
         (bogus / "susfs_guard_lkm-gki.ko").write_bytes(b"mock")
