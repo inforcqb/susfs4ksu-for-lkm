@@ -1047,28 +1047,30 @@ jobs:
           EOF
 
       # The version is the newest release tag, the total commit count and the short commit
-      # (v2.4.0-r9-1094-692f8d2); see tools/version.sh.  The filename-safe "ver" has no spaces or
-      # slashes, so the output path is always a file, never a directory.
+      # (v2.4.0-r9-1094-692f8d2); see tools/version.sh.  "ver" is reduced to filename-safe
+      # characters, so the output path is always a file, never a directory; "tag" is the git tag
+      # as it is, for provenance.json.
       - name: Derive the version
         id: ver
         run: sh tools/version.sh >> "$GITHUB_OUTPUT"
       - name: Pack the module
         env:
+          TAG: ${{ steps.ver.outputs.tag }}
           VER: ${{ steps.ver.outputs.ver }}
           VERSION_NAME: ${{ steps.ver.outputs.version_name }}
         run: |
           set -euo pipefail
           python tools/pack_module.py --ko-dir ko --insmod bin/susfs_insmod \
-            --tag "$VER" --version-name "$VERSION_NAME" \
+            --tag "$TAG" --version-name "$VERSION_NAME" \
             --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --ddk-images ddk-images.json \
             --out "dist/susfs_guard_lkm-module-$VER-arm64.zip"
           ls -l dist
 
       # A workflow artifact is always re-zipped when it is downloaded, so uploading the packed ZIP
-      # hands people a ZIP inside a ZIP: the outer susfs_guard_lkm-module-arm64.zip is the wrapper
+      # hands people a ZIP inside a ZIP: the outer susfs_guard_lkm-module-<ver>-arm64.zip is the wrapper
       # GitHub puts around every artifact, and the module is the inner file.  Unpack the ZIP and
-      # upload its contents, so the downloaded susfs_guard_lkm-module-arm64.zip IS the flashable
+      # upload its contents, so the downloaded susfs_guard_lkm-module-<ver>-arm64.zip IS the flashable
       # module, with module.prop at the root.  Provenance still travels inside it, in module.prop
       # and provenance.json.  upload-artifact normalises file modes (directories 0755, files 0644);
       # customize.sh re-applies the loader's and the scripts' 0755 on install, so the unpacked

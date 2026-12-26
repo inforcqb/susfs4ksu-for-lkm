@@ -2,28 +2,39 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # The module version strings, derived from git so nothing is numbered by hand.
-# Prints two KEY=VALUE lines, ready to append to $GITHUB_OUTPUT:
+# Prints three KEY=VALUE lines, ready to append to $GITHUB_OUTPUT:
 #
-#   ver           filename-safe, e.g. v2.4.0-r9-1094-692f8d2
+#   tag           the git tag the version is named after, unchanged; empty if none
+#   ver           for file and artifact names, e.g. v2.4.0-r9-1094-692f8d2
 #   version_name  module.prop display, e.g. v2.4.0-r9 (1094-692f8d2)
 #
-# The parts are a release tag, the running commit count (a build number that
-# only grows) and the short commit.  A build sitting on a tag names that tag;
-# any other build names the newest release tag (v<x.y.z>-r<n>) rather than
-# the nearest reachable one, since release tags do not have to be ancestors of
-# the branch being built.  A checkout that cannot see the tags still prints the
-# commit, so the pack never fails for want of a version; the count needs the
+# Every build carries the commit count (a build number that only grows) and the
+# short commit, a build of a release tag included: the tag says which release,
+# the rest says which build.  A build sitting on a tag is named after that tag;
+# any other is named after the highest release tag (v<x.y.z>-r<n>) by version,
+# not by date, so a late backport tag on an older line does not take over.  It is
+# not the nearest reachable tag either: release tags do not have to be ancestors
+# of the branch being built.  A checkout that cannot see the tags still prints
+# the commit, so the pack never fails for want of a version; the count needs the
 # full history, so the caller checks out with fetch-depth: 0.
 set -eu
 
 hash=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 tag=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
-[ -n "$tag" ] || tag=$(git for-each-ref --sort=-creatordate \
-  --format='%(refname:short)' 'refs/tags/v*-r*' 2>/dev/null | head -n1)
+[ -n "$tag" ] || tag=$(git tag --list 'v[0-9]*-r[0-9]*' --sort=-version:refname \
+  2>/dev/null | head -n1)
 count=$(git rev-list --count HEAD 2>/dev/null || true)
 
 if [ -n "$tag" ] && [ -n "$count" ]; then
-  printf 'ver=%s\nversion_name=%s\n' "$tag-$count-$hash" "$tag ($count-$hash)"
+  ver="$tag-$count-$hash"
+  version_name="$tag ($count-$hash)"
 else
-  printf 'ver=%s\nversion_name=%s\n' "$hash" "$hash"
+  tag=
+  ver=$hash
+  version_name=$hash
 fi
+
+# git allows characters in a tag that a path or an artifact name does not, '/' first of all.
+ver=$(printf '%s' "$ver" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+
+printf 'tag=%s\nver=%s\nversion_name=%s\n' "$tag" "$ver" "$version_name"
