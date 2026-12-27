@@ -2288,6 +2288,15 @@ bool sus_mount_hide_active(void)
     return mount_registered;
 }
 
+/* Cheap pre-resolution gate for the syscall-entry path face: nothing can be
+ * hidden unless SUS_MOUNT is armed and the caller is an app, so skip the
+ * pathname copy and lookup entirely otherwise. */
+bool sus_mount_path_check_needed(void)
+{
+    return READ_ONCE(mount_registered) &&
+           sus_mount_uid_app(__kuid_val(current_uid()));
+}
+
 /* Path layer (sus_path lookup consumer): is this inode's mount one of ours,
  * and is the caller an app?  Same gates as upstream's __lookup_mnt spoof -
  * only an enabled SUS_MOUNT and only non-su processes.  The decision is made
