@@ -60,6 +60,10 @@ static int watchdog_offline_cpus = 1;
 module_param(watchdog_offline_cpus, int, 0644);
 MODULE_PARM_DESC(watchdog_offline_cpus, "offline non-watchdog CPUs on timeout (0 skips hotplug)");
 
+static int watchdog_test_mode = 0;
+module_param(watchdog_test_mode, int, 0644);
+MODULE_PARM_DESC(watchdog_test_mode, "QEMU bring-up: offline=0, panic=1, timeout=5000ms");
+
 static int watchdog_helper_timeout_ms = 5000;
 module_param(watchdog_helper_timeout_ms, int, 0644);
 MODULE_PARM_DESC(watchdog_helper_timeout_ms, "bounded wait for cpu_down/cpu_up/rmmod helper");
@@ -381,6 +385,11 @@ static int __init susfs_watchdog_init(void)
 {
 	int rc;
 
+	if (watchdog_test_mode) {
+		watchdog_offline_cpus = 0;
+		watchdog_panic = 1;
+		watchdog_timeout_ms = 5000;
+	}
 	if (watchdog_timeout_ms < 1000)
 		watchdog_timeout_ms = 1000;
 	if (watchdog_timeout_ms > 600000)
