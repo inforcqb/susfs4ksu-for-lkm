@@ -56,6 +56,10 @@ static int watchdog_panic = 0;
 module_param(watchdog_panic, int, 0644);
 MODULE_PARM_DESC(watchdog_panic, "panic on recovery failure (default 0 for bring-up)");
 
+static int watchdog_offline_cpus = 1;
+module_param(watchdog_offline_cpus, int, 0644);
+MODULE_PARM_DESC(watchdog_offline_cpus, "offline non-watchdog CPUs on timeout (0 skips hotplug)");
+
 static int watchdog_helper_timeout_ms = 5000;
 module_param(watchdog_helper_timeout_ms, int, 0644);
 MODULE_PARM_DESC(watchdog_helper_timeout_ms, "bounded wait for cpu_down/cpu_up/rmmod helper");
@@ -138,6 +142,11 @@ static int wd_cpu_helper_fn(void *data)
 		WRITE_ONCE(wd_cpu_cmd, WD_CPU_CMD_NONE);
 
 		if (cmd == WD_CPU_CMD_DOWN) {
+			if (!watchdog_offline_cpus) {
+				pr_warn("susfs_watchdog: cpu_down skipped by parameter\n");
+				complete(&wd_cpu_done);
+				continue;
+			}
 			for_each_online_cpu(cpu) {
 				int rc;
 
@@ -154,6 +163,10 @@ static int wd_cpu_helper_fn(void *data)
 				}
 			}
 		} else if (cmd == WD_CPU_CMD_UP) {
+			if (!watchdog_offline_cpus) {
+				complete(&wd_cpu_done);
+				continue;
+			}
 			for_each_cpu(cpu, &wd_downed_mask) {
 				int rc = cpu_up((unsigned int)cpu);
 
