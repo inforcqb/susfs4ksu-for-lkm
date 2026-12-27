@@ -7,6 +7,7 @@
 # modules that were used while working the hooks out are not in this tree any more.
 
 obj-m += susfs_guard_lkm.o
+obj-m += susfs_watchdog.o
 
 susfs_guard_lkm-objs := susfs_main.o susfs_main_data.o susfs_main_phys.o patch_memory.o symbol_resolver.o lsm_hook.o susfs_hook_engine.o susfs_hooks.o \
               susfs_uname.o susfs_uname_data.o susfs_uname_policy.o susfs_uname_phys.o \

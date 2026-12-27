@@ -753,6 +753,13 @@ jobs:
           path: kernel/susfs_guard_lkm.ko
           if-no-files-found: error
 
+      - name: Upload strict watchdog .ko
+        uses: actions/upload-artifact@v6
+        with:
+          name: susfs_watchdog.ko-${{ matrix.variant }}
+          path: kernel/susfs_watchdog.ko
+          if-no-files-found: error
+
   # The userspace tools are freestanding and kernel-independent, so they are built once rather than eight times.  A broken
   # tool FAILS this job on purpose: it is the evidence-gathering half of this project, and a tool that cannot compile or
   # that reads the ABI wrong is how "verified" becomes wrong.
