@@ -35,6 +35,9 @@
 #include <linux/slab.h>	/* kmalloc()/kfree() */
 #include <linux/namei.h>
 #include <linux/path.h>
+#include <linux/fcntl.h>
+#include <linux/stat.h>
+#include <linux/uaccess.h>
 
 #include <asm/unistd.h>
 
@@ -101,8 +104,134 @@ enum mount_mnt_syscall {
 #define COMPAT_FACCESSAT_NR	334
 #define COMPAT_EXECVEAT_NR	387
 
+#ifndef __O_TMPFILE
+#define __O_TMPFILE (O_TMPFILE & ~O_DIRECTORY)
+#endif
+#ifndef O_TMPFILE_MASK
+#define O_TMPFILE_MASK O_TMPFILE
+#endif
+#ifndef FASYNC
+#define FASYNC O_ASYNC
+#endif
+#ifndef AT_STATX_SYNC_TYPE
+#define AT_STATX_SYNC_TYPE 0x6000
+#endif
+#define MM_FMODE_NONOTIFY	0x4000000ULL
+#define MM_O_PATH_FLAGS (O_DIRECTORY | O_NOFOLLOW | O_PATH | O_CLOEXEC)
+#define MM_VALID_OPEN_FLAGS						\
+	(O_RDONLY | O_WRONLY | O_RDWR | O_CREAT | O_EXCL | O_NOCTTY |	\
+	 O_TRUNC | O_APPEND | O_NONBLOCK | O_DSYNC | FASYNC |		\
+	 O_DIRECT | O_LARGEFILE | O_DIRECTORY | O_NOFOLLOW |		\
+	 O_NOATIME | O_CLOEXEC | O_PATH | __O_TMPFILE |		\
+	 (O_SYNC & ~O_DSYNC))
+#define MM_AT_STATX_FLAGS						\
+	(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH |	\
+	 AT_STATX_SYNC_TYPE)
+#define MM_STATX_RESERVED	0x80000000U
+#define MM_RESOLVE_NO_XDEV	0x01
+#define MM_RESOLVE_NO_MAGICLINKS	0x02
+#define MM_RESOLVE_NO_SYMLINKS	0x04
+#define MM_RESOLVE_BENEATH	0x08
+#define MM_RESOLVE_IN_ROOT	0x10
+#define MM_RESOLVE_CACHED	0x20
+#define MM_VALID_RESOLVE_FLAGS						\
+	(MM_RESOLVE_NO_XDEV | MM_RESOLVE_NO_MAGICLINKS |		\
+	 MM_RESOLVE_NO_SYMLINKS | MM_RESOLVE_BENEATH |			\
+	 MM_RESOLVE_IN_ROOT | MM_RESOLVE_CACHED)
+
+struct mm_open_how {
+	u64 flags;
+	u64 mode;
+	u64 resolve;
+};
+
 static susfs_syscall_fn_t mm_slots[MM_COUNT];
 static susfs_syscall_fn_t mm_slots_compat[MM_COUNT];
+
+/*
+ * Validate the syscall's own arguments before touching the pathname page.
+ * The kernel validates these fields before it walks the path; a failed
+ * pre-read here would otherwise fault in a pathname page for a call that
+ * returns EINVAL/EFAULT without ever looking at it.
+ *
+ * This runs only on the active-rule app path.  The common path (no SUS_MOUNT
+ * rules, or a non-app caller) still returns through sus_mount_path_check_needed()
+ * before reaching this helper; validation itself adds no allocation.
+ */
+static inline bool mm_args_valid(const struct pt_regs *regs, int slot)
+{
+	u32 flags;
+
+	switch (slot) {
+	case MM_OPENAT:
+		/* openat() masks unknown flags in build_open_how(). */
+		flags = (u32)regs->regs[2] & (u32)MM_VALID_OPEN_FLAGS;
+		if (flags & O_PATH)
+			flags &= MM_O_PATH_FLAGS;
+		if (flags & __O_TMPFILE) {
+			if ((flags & O_TMPFILE_MASK) != O_TMPFILE)
+				return false;
+			if ((flags & O_ACCMODE) == O_RDONLY)
+				return false;
+		}
+		return true;
+	case MM_OPENAT2: {
+		struct mm_open_how how;
+		u64 oflags;
+
+		/* NULL how, undersized how and unreadable how all fail before
+		 * path resolution in do_sys_openat2(); let orig report them. */
+		if (!regs->regs[2] || regs->regs[3] < sizeof(how))
+			return false;
+		if (copy_from_user(&how, (const void __user *)regs->regs[2],
+				   sizeof(how)))
+			return false;
+		oflags = how.flags &
+			 ~((u64)O_CLOEXEC | MM_FMODE_NONOTIFY);
+		if (oflags & ~(u64)MM_VALID_OPEN_FLAGS)
+			return false;
+		if (how.resolve & ~(u64)MM_VALID_RESOLVE_FLAGS)
+			return false;
+		if ((how.resolve & MM_RESOLVE_BENEATH) &&
+		    (how.resolve & MM_RESOLVE_IN_ROOT))
+			return false;
+		if (oflags & (O_CREAT | __O_TMPFILE)) {
+			if (how.mode & ~07777ULL)
+				return false;
+		} else if (how.mode) {
+			return false;
+		}
+		if (oflags & __O_TMPFILE) {
+			if ((oflags & O_TMPFILE_MASK) != O_TMPFILE)
+				return false;
+			if ((oflags & O_ACCMODE) == O_RDONLY)
+				return false;
+		}
+		if (oflags & O_PATH && (oflags & ~(u64)MM_O_PATH_FLAGS))
+			return false;
+		return true;
+	}
+	case MM_NEWFSTATAT:
+		return !((u32)regs->regs[3] &
+			 ~(u32)MM_AT_STATX_FLAGS);
+	case MM_STATX:
+		flags = (u32)regs->regs[2];
+		if (flags & ~(u32)MM_AT_STATX_FLAGS)
+			return false;
+		if ((flags & AT_STATX_SYNC_TYPE) == AT_STATX_SYNC_TYPE)
+			return false;
+		return !((u32)regs->regs[3] & MM_STATX_RESERVED);
+	case MM_READLINKAT:
+		return (int)regs->regs[3] > 0;
+	case MM_FACCESSAT:
+		return !((int)regs->regs[2] & ~S_IRWXO);
+	case MM_EXECVEAT:
+		return !((int)regs->regs[4] &
+			 ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW));
+	default:
+		return true;
+	}
+}
 
 /* Resolve the caller's own path (its creds, its namespaces) and run the mount
  * decision on the result.  Failed walks fall through to the original: the
@@ -128,6 +257,8 @@ static __nocfi noinline long mm_check_or_orig(const struct pt_regs *regs,
 	if (!orig)
 		return -ENOSYS;
 	if (!sus_mount_path_check_needed())
+		return orig(regs);
+	if (!mm_args_valid(regs, slot))
 		return orig(regs);
 	upath = (const char __user *)regs->regs[1];
 	if (!upath)
