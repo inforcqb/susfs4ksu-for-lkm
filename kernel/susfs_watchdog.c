@@ -64,13 +64,13 @@ MODULE_PARM_DESC(watchdog_log_path, "pre-opened diagnostic log file");
 
 static atomic64_t wd_last_hit_ns = ATOMIC64_INIT(0);
 static atomic_t wd_fired = ATOMIC_INIT(0);
+static atomic64_t wd_hits = ATOMIC64_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(wd_wait);
 static struct task_struct *wd_task;
 static struct proc_dir_entry *wd_proc;
 static struct file *wd_filp;
 static u64 wd_timeout_ns;
 static int wd_cpu = -1;
-static u64 wd_hits;
 
 static int wd_cpu_cmd;
 #define WD_CPU_CMD_NONE 0
@@ -80,6 +80,7 @@ static DECLARE_WAIT_QUEUE_HEAD(wd_cpu_wait);
 static DECLARE_COMPLETION(wd_cpu_done);
 static struct task_struct *wd_cpu_task;
 static atomic_t wd_cpu_fail = ATOMIC_INIT(0);
+static atomic_t wd_cpu_busy = ATOMIC_INIT(0);
 static cpumask_t wd_downed_mask;
 
 static int wd_unload_cmd;
@@ -87,6 +88,7 @@ static DECLARE_WAIT_QUEUE_HEAD(wd_unload_wait);
 static DECLARE_COMPLETION(wd_unload_done);
 static struct task_struct *wd_unload_task;
 static int wd_unload_ret;
+static atomic_t wd_unload_busy = ATOMIC_INIT(0);
 
 /* ---- keepalive node ---- */
 
@@ -102,7 +104,7 @@ static ssize_t wd_hit_write(struct file *file, const char __user *buf,
 	if (c != '1')
 		return -EINVAL;
 	atomic64_set(&wd_last_hit_ns, (s64)ktime_get_ns());
-	wd_hits++;
+	atomic64_inc(&wd_hits);
 	wake_up_interruptible_all(&wd_wait);
 	return count;
 }
@@ -166,6 +168,8 @@ static int wd_run_cpu_cmd(int cmd, int timeout_ms)
 {
 	unsigned long left;
 
+	if (atomic_cmpxchg(&wd_cpu_busy, 0, 1))
+		return -EBUSY;
 	atomic_set(&wd_cpu_fail, 0);
 	if (cmd == WD_CPU_CMD_DOWN)
 		cpumask_clear(&wd_downed_mask);
@@ -176,7 +180,9 @@ static int wd_run_cpu_cmd(int cmd, int timeout_ms)
 					   msecs_to_jiffies(timeout_ms));
 	if (!left)
 		return -ETIMEDOUT;
-	return atomic_read(&wd_cpu_fail) ? -EIO : 0;
+	left = atomic_read(&wd_cpu_fail) ? -EIO : 0;
+	atomic_set(&wd_cpu_busy, 0);
+	return left;
 }
 
 /* ---- target module unload helper ---- */
@@ -196,13 +202,14 @@ static int wd_unload_helper_fn(void *data)
 		WRITE_ONCE(wd_unload_cmd, 0);
 
 		argv[0] = (char *)"/system/bin/rmmod";
-		argv[1] = (char *)"rmmod";
-		argv[2] = watchdog_target;
-		argv[3] = NULL;
+		argv[1] = watchdog_target;
+		argv[2] = NULL;
 		envp[0] = (char *)"PATH=/sbin:/system/bin:/system/xbin";
 		envp[1] = NULL;
 		wd_unload_ret = call_usermodehelper(argv[0], argv, envp,
 						    UMH_WAIT_PROC);
+		if (!wd_unload_ret && find_module(watchdog_target))
+			wd_unload_ret = -EBUSY;
 		complete(&wd_unload_done);
 	}
 	return 0;
@@ -212,6 +219,8 @@ static int wd_run_unload(int timeout_ms)
 {
 	unsigned long left;
 
+	if (atomic_cmpxchg(&wd_unload_busy, 0, 1))
+		return -EBUSY;
 	reinit_completion(&wd_unload_done);
 	WRITE_ONCE(wd_unload_cmd, 1);
 	wake_up_interruptible(&wd_unload_wait);
@@ -219,7 +228,9 @@ static int wd_run_unload(int timeout_ms)
 					   msecs_to_jiffies(timeout_ms));
 	if (!left)
 		return -ETIMEDOUT;
-	return wd_unload_ret;
+	left = wd_unload_ret ? wd_unload_ret : 0;
+	atomic_set(&wd_unload_busy, 0);
+	return (int)left;
 }
 
 /* ---- timeout handling ---- */
@@ -234,7 +245,7 @@ static void wd_handle_timeout(void)
 	if (atomic_cmpxchg(&wd_fired, 0, 1))
 		return;
 	pr_emerg("susfs_watchdog: keepalive timeout on CPU%d, hits=%llu\n",
-		 wd_cpu, (unsigned long long)wd_hits);
+		 wd_cpu, (unsigned long long)atomic64_read(&wd_hits));
 
 	/* Preserve the kernel log first: CPU hotplug and rmmod may block. */
 	kmsg_dump(KMSG_DUMP_PANIC);
@@ -249,7 +260,7 @@ static void wd_handle_timeout(void)
 			pr_err("susfs_watchdog: log write/fsync failed (%zd)\n", n);
 			fail = 1;
 		} else {
-			msleep(200);
+			msleep(2000);
 		}
 	} else {
 		pr_err("susfs_watchdog: log file unavailable\n");
@@ -270,7 +281,7 @@ static void wd_handle_timeout(void)
 	}
 
 	/* Do not signal UP while a DOWN helper may still own wd_downed_mask. */
-	if (cpu_down_rc != -ETIMEDOUT) {
+	if (cpu_down_rc != -ETIMEDOUT && cpu_down_rc != -EBUSY) {
 		cpu_up_rc = wd_run_cpu_cmd(WD_CPU_CMD_UP, watchdog_helper_timeout_ms);
 		if (cpu_up_rc) {
 			pr_err("susfs_watchdog: cpu_up helper rc=%d\n", cpu_up_rc);
@@ -287,6 +298,9 @@ static void wd_handle_timeout(void)
 			panic("susfs_watchdog: recovery failed (cpu_down=%d unload=%d cpu_up=%d)\n",
 			      cpu_down_rc, unload_rc, cpu_up_rc);
 	}
+	/* Start a new grace period; do not retrigger immediately with the old
+	 * timestamp while panic=0. A future timeout still requires another miss. */
+	atomic64_set(&wd_last_hit_ns, (s64)ktime_get_ns());
 	atomic_set(&wd_fired, 0);
 }
 
@@ -295,9 +309,18 @@ static void wd_handle_timeout(void)
 static int wd_thread_fn(void *data)
 {
 	struct sched_param sp = { .sched_priority = MAX_RT_PRIO - 1 };
+	int rc;
+	extern int sysctl_sched_rt_runtime;
 
-	sched_setscheduler_nocheck(current, SCHED_FIFO, &sp);
-	set_cpus_allowed_ptr(current, cpumask_of(wd_cpu));
+	rc = sched_setscheduler_nocheck(current, SCHED_FIFO, &sp);
+	if (rc)
+		pr_warn("susfs_watchdog: sched_setscheduler_nocheck rc=%d\n", rc);
+	rc = set_cpus_allowed_ptr(current, cpumask_of(wd_cpu));
+	if (rc)
+		pr_warn("susfs_watchdog: set_cpus_allowed_ptr(%d) rc=%d\n", wd_cpu, rc);
+	if (READ_ONCE(sysctl_sched_rt_runtime) != -1)
+		pr_warn("susfs_watchdog: sched_rt_runtime_us=%d; set -1 to disable RT throttling\n",
+			READ_ONCE(sysctl_sched_rt_runtime));
 	pr_info("susfs_watchdog: thread cpu=%d timeout_ms=%d panic=%d target=%s\n",
 		wd_cpu, watchdog_timeout_ms, watchdog_panic, watchdog_target);
 
@@ -352,12 +375,12 @@ static int __init susfs_watchdog_init(void)
 	atomic64_set(&wd_last_hit_ns, (s64)ktime_get_ns());
 	cpumask_clear(&wd_downed_mask);
 
-	wd_proc = proc_create(WD_NODE_NAME, 0666, NULL, &wd_proc_ops);
+	wd_proc = proc_create(WD_NODE_NAME, 0600, NULL, &wd_proc_ops);
 	if (!wd_proc) {
 		pr_err("susfs_watchdog: proc_create failed\n");
 		return -ENOMEM;
 	}
-	wd_filp = filp_open(watchdog_log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	wd_filp = filp_open(watchdog_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
 	if (IS_ERR(wd_filp)) {
 		pr_warn("susfs_watchdog: cannot open %s (%ld), will fail recovery\n",
 			watchdog_log_path, PTR_ERR(wd_filp));
