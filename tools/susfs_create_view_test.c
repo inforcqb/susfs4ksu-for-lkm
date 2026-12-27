@@ -133,6 +133,58 @@ int main(void)
 	assert(d.action == SUSFS_CREATE_HIDE_NEW);
 	assert(d.err == -EROFS);
 
+	/* Cheap gates: an operator rule needs the pre-read; a self-protect-only table
+	 * leaves successful creates alone and only re-resolves an EEXIST answer. */
+	assert(!susfs_create_pre_needed(9999, true));
+	assert(!susfs_create_pre_needed(10000, false));
+	assert(susfs_create_pre_needed(10000, true));
+
+	assert(!susfs_create_post_eexist_needed(10000, false, true, 0));
+	assert(!susfs_create_post_eexist_needed(10000, false, true, -ENOENT));
+	assert(!susfs_create_post_eexist_needed(10000, false, false, -EEXIST));
+	assert(!susfs_create_post_eexist_needed(10000, true, true, -EEXIST));
+	assert(!susfs_create_post_eexist_needed(9999, false, true, -EEXIST));
+	assert(susfs_create_post_eexist_needed(10000, false, true, -EEXIST));
+
+	/* A hidden procfs entry answers ENOENT whatever the parent permission would
+	 * have said, and that answer does not need the parent permission check. */
+	v = base_view(SUSFS_CREATE_ST_EXISTS);
+	v.ordinary_rule = false;
+	v.self_protect = true;
+	v.control_visible = false;
+	d = susfs_create_decide_for_rule(&v, true);
+	assert(d.action == SUSFS_CREATE_HIDE);
+	assert(d.err == -ENOENT);
+	assert(!d.need_parent_permission);
+	v.control_visible = true;
+	d = susfs_create_decide_for_rule(&v, true);
+	assert(d.action == SUSFS_CREATE_PASS);
+
+	v = base_view(SUSFS_CREATE_ST_EXISTS);
+	v.ordinary_rule = false;
+	v.self_protect = true;
+	v.control_visible = false;
+	v.kind = SUSFS_CREATE_VIEW_LINKAT;
+	v.link_old = false;
+	d = susfs_create_decide_for_rule(&v, true);
+	assert(d.action == SUSFS_CREATE_HIDE_NEW);
+	assert(d.err == -ENOENT);
+	assert(!d.need_parent_permission);
+	d = susfs_create_decide_for_rule(&v, false);
+	assert(d.action == SUSFS_CREATE_HIDE_NEW);
+	assert(d.err == -EACCES);
+	assert(d.need_parent_permission);
+
+	v = base_view(SUSFS_CREATE_ST_EXISTS);
+	v.ordinary_rule = false;
+	v.self_protect = true;
+	v.control_visible = false;
+	v.kind = SUSFS_CREATE_VIEW_LINKAT;
+	v.link_old = true;
+	d = susfs_create_decide_for_rule(&v, true);
+	assert(d.action == SUSFS_CREATE_HIDE_OLD);
+	assert(d.err == -ENOENT);
+
 	puts("susfs_create_view: ok");
 	return 0;
 }

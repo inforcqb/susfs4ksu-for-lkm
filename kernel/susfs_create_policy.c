@@ -50,15 +50,7 @@ static int create_view_decide(struct susfs_create_view *v,
 	v->ordinary_rule = m.ordinary_rule;
 	v->self_protect = m.self_protect;
 	v->pending = m.pending;
-	*d = susfs_create_decide_core(v);
-	/* Keep the create view interface unchanged; a rule marked procfs at
-	 * write/resolve time maps a hidden create to ENOENT at this layer. */
-	if (m.procfs &&
-	    (d->action == SUSFS_CREATE_HIDE ||
-	     d->action == SUSFS_CREATE_HIDE_NEW)) {
-		d->err = -ENOENT;
-		d->need_parent_permission = false;
-	}
+	*d = susfs_create_decide_for_rule(v, m.procfs);
 	return 0;
 }
 
@@ -98,26 +90,15 @@ int susfs_create_mkdirat_commit(int dfd, const char __user *path, umode_t mode,
 	return rc;
 }
 
-int susfs_create_name_hidden(int dfd, const char __user *path,
-			     enum susfs_create_kind kind, bool link_old)
+/* Resolve one create target and answer the hidden errno (0 when it is not hidden). */
+static int create_hidden_errno(int dfd, const char __user *path,
+			       enum susfs_create_kind kind, bool link_old)
 {
 	struct susfs_create_view v;
 	struct susfs_create_decision d;
 	struct susfs_create_op *op;
 	int err = 0;
 	int rc;
-
-	/* The create gate exists for the app-visible answer on a hidden name.
-	 * Init/zygote/system_server (and every caller below the app uid range)
-	 * create during boot: a permanently registered self-protect rule must not
-	 * turn each of their mkdirat/mknodat/symlinkat/linkat into a path lookup. */
-	if (current_uid().val < 10000)
-		return 0;
-
-	/* Self-protect rules (the module's own proc nodes) also need the create
-	 * family to answer ENOENT instead of filename_create()'s EEXIST. */
-	if (!sus_path_rules_present())
-		return 0;
 
 	op = susfs_create_vfs_begin(dfd, path, &rc);
 	if (!op)
@@ -159,4 +140,33 @@ int susfs_create_name_hidden(int dfd, const char __user *path,
 out:
 	susfs_create_vfs_end(op);
 	return err;
+}
+
+int susfs_create_name_hidden(int dfd, const char __user *path,
+			     enum susfs_create_kind kind, bool link_old)
+{
+	/* The create gate exists for the app-visible answer on a hidden name.
+	 * Init/zygote/system_server (and every caller below the app uid range)
+	 * create during boot: a permanently registered self-protect rule must not
+	 * turn each of their mkdirat/mknodat/symlinkat/linkat into a path lookup. */
+	if (!susfs_create_pre_needed(current_uid().val,
+				     sus_path_user_rules_present()))
+		return 0;
+	return create_hidden_errno(dfd, path, kind, link_old);
+}
+
+long susfs_create_post_eexist(long ret, int dfd, const char __user *path,
+			      enum susfs_create_kind kind, bool link_old)
+{
+	int err;
+
+	/* Only an existing name can have been answered by the kernel before the create
+	 * gate saw it.  Re-resolve just that errno: the module's self-protect procfs
+	 * nodes must still answer ENOENT, while a successful create pays no lookup. */
+	if (!susfs_create_post_eexist_needed(current_uid().val,
+					     sus_path_user_rules_present(),
+					     sus_path_rules_present(), ret))
+		return ret;
+	err = create_hidden_errno(dfd, path, kind, link_old);
+	return err < 0 ? err : ret;
 }

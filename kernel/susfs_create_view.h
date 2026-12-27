@@ -25,6 +25,10 @@ typedef uint32_t uid_t;
 #define SUSFS_CREATE_NAME_MAX 256
 #define SUSFS_CREATE_PATH_MAX 512
 
+/* The app uid range where the create gate has something to decide.  Callers below it
+ * (init, zygote, system_server, shell) keep the cheap pass (68f0883). */
+#define SUSFS_CREATE_APP_UID_MIN 10000
+
 enum susfs_create_kind {
 	SUSFS_CREATE_VIEW_MKDIRAT,
 	SUSFS_CREATE_VIEW_MKNODAT,
@@ -161,6 +165,41 @@ susfs_create_decide_core(const struct susfs_create_view *v)
 		d.err = v->parent_ro ? -EROFS : -EACCES;
 	}
 	d.need_parent_permission = true;
+	return d;
+}
+
+/* The create family's cheap gates.  An operator-supplied rule needs the pre-read lookup
+ * (its answer depends on the resolved inode); the module's own self-protect rules for
+ * /proc nodes must not turn every create into a path lookup.  So the pre-read runs only
+ * while ordinary rules are live, and an existing-name answer is re-resolved once after
+ * the kernel entry returned EEXIST so a hidden procfs node still answers ENOENT. */
+static inline bool susfs_create_pre_needed(uid_t uid, bool user_rules_present)
+{
+	return uid >= SUSFS_CREATE_APP_UID_MIN && user_rules_present;
+}
+
+static inline bool susfs_create_post_eexist_needed(uid_t uid,
+						   bool user_rules_present,
+						   bool any_rules_present, long ret)
+{
+	/* With ordinary rules live the pre-read already decided this create; only a
+	 * self-protect-only table needs the post answer. */
+	return ret == -EEXIST && uid >= SUSFS_CREATE_APP_UID_MIN &&
+	       !user_rules_present && any_rules_present;
+}
+
+/* Final policy for a resolved rule match: a hidden procfs entry answers the create
+ * family like an absent path (ENOENT), regardless of the parent's write permission. */
+static inline struct susfs_create_decision
+susfs_create_decide_for_rule(const struct susfs_create_view *v, bool procfs)
+{
+	struct susfs_create_decision d = susfs_create_decide_core(v);
+
+	if (procfs &&
+	    (d.action == SUSFS_CREATE_HIDE || d.action == SUSFS_CREATE_HIDE_NEW)) {
+		d.err = -ENOENT;
+		d.need_parent_permission = false;
+	}
 	return d;
 }
 

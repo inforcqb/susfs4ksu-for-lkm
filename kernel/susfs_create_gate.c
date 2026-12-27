@@ -74,6 +74,16 @@ static inline long create_post_enotdir(long ret, int dfd,
 	return ret;
 }
 
+/* Create syscalls only: translate a hidden procfs entry (the kernel entry answered
+ * EEXIST before any rule ran) and then the existing -ENOTDIR mapping. */
+static inline long create_post_create(long ret, int dfd,
+				      const char __user *upath,
+				      enum susfs_create_kind kind, bool link_old)
+{
+	ret = susfs_create_post_eexist(ret, dfd, upath, kind, link_old);
+	return create_post_enotdir(ret, dfd, upath);
+}
+
 static __nocfi noinline long create_wrap_mkdirat(const struct pt_regs *regs)
 {
 	susfs_syscall_fn_t orig = create_orig(SUSFS_CREATE_MKDIRAT);
@@ -94,8 +104,9 @@ static __nocfi noinline long create_wrap_mkdirat(const struct pt_regs *regs)
 		if (handled)
 			return ret;
 	}
-	return create_post_enotdir(orig(regs), (int)regs->regs[0],
-				   (const char __user *)regs->regs[1]);
+	return create_post_create(orig(regs), (int)regs->regs[0],
+				  (const char __user *)regs->regs[1],
+				  SUSFS_CREATE_VIEW_MKDIRAT, false);
 }
 
 static __nocfi noinline long create_wrap_mknodat(const struct pt_regs *regs)
@@ -110,8 +121,9 @@ static __nocfi noinline long create_wrap_mknodat(const struct pt_regs *regs)
 				       SUSFS_CREATE_VIEW_MKNODAT, false);
 	if (ret < 0)
 		return ret;
-	return create_post_enotdir(orig(regs), (int)regs->regs[0],
-				   (const char __user *)regs->regs[1]);
+	return create_post_create(orig(regs), (int)regs->regs[0],
+				  (const char __user *)regs->regs[1],
+				  SUSFS_CREATE_VIEW_MKNODAT, false);
 }
 
 static __nocfi noinline long create_wrap_symlinkat(const struct pt_regs *regs)
@@ -127,8 +139,9 @@ static __nocfi noinline long create_wrap_symlinkat(const struct pt_regs *regs)
 				       SUSFS_CREATE_VIEW_SYMLINKAT, false);
 	if (ret < 0)
 		return ret;
-	return create_post_enotdir(orig(regs), (int)regs->regs[1],
-				   (const char __user *)regs->regs[2]);
+	return create_post_create(orig(regs), (int)regs->regs[1],
+				  (const char __user *)regs->regs[2],
+				  SUSFS_CREATE_VIEW_SYMLINKAT, false);
 }
 
 static __nocfi noinline long create_wrap_linkat(const struct pt_regs *regs)
@@ -152,6 +165,12 @@ static __nocfi noinline long create_wrap_linkat(const struct pt_regs *regs)
 	if (ret < 0)
 		return ret;
 	ret = orig(regs);
+	ret = susfs_create_post_eexist(ret, (int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_LINKAT, true);
+	ret = susfs_create_post_eexist(ret, (int)regs->regs[2],
+				       (const char __user *)regs->regs[3],
+				       SUSFS_CREATE_VIEW_LINKAT, false);
 	if (unlikely(ret == -ENOTDIR) &&
 	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
 					  (const char __user *)regs->regs[1]) ||
@@ -181,8 +200,9 @@ static __nocfi noinline long create_wrap_compat_mkdirat(const struct pt_regs *re
 		if (handled)
 			return ret;
 	}
-	return create_post_enotdir(orig(regs), (int)regs->regs[0],
-				   (const char __user *)regs->regs[1]);
+	return create_post_create(orig(regs), (int)regs->regs[0],
+				  (const char __user *)regs->regs[1],
+				  SUSFS_CREATE_VIEW_MKDIRAT, false);
 }
 
 static __nocfi noinline long create_wrap_compat_mknodat(const struct pt_regs *regs)
@@ -197,8 +217,9 @@ static __nocfi noinline long create_wrap_compat_mknodat(const struct pt_regs *re
 				       SUSFS_CREATE_VIEW_MKNODAT, false);
 	if (ret < 0)
 		return ret;
-	return create_post_enotdir(orig(regs), (int)regs->regs[0],
-				   (const char __user *)regs->regs[1]);
+	return create_post_create(orig(regs), (int)regs->regs[0],
+				  (const char __user *)regs->regs[1],
+				  SUSFS_CREATE_VIEW_MKNODAT, false);
 }
 
 static __nocfi noinline long create_wrap_compat_symlinkat(const struct pt_regs *regs)
@@ -213,8 +234,9 @@ static __nocfi noinline long create_wrap_compat_symlinkat(const struct pt_regs *
 				       SUSFS_CREATE_VIEW_SYMLINKAT, false);
 	if (ret < 0)
 		return ret;
-	return create_post_enotdir(orig(regs), (int)regs->regs[1],
-				   (const char __user *)regs->regs[2]);
+	return create_post_create(orig(regs), (int)regs->regs[1],
+				  (const char __user *)regs->regs[2],
+				  SUSFS_CREATE_VIEW_SYMLINKAT, false);
 }
 
 static __nocfi noinline long create_wrap_compat_linkat(const struct pt_regs *regs)
@@ -235,6 +257,12 @@ static __nocfi noinline long create_wrap_compat_linkat(const struct pt_regs *reg
 	if (ret < 0)
 		return ret;
 	ret = orig(regs);
+	ret = susfs_create_post_eexist(ret, (int)regs->regs[0],
+				       (const char __user *)regs->regs[1],
+				       SUSFS_CREATE_VIEW_LINKAT, true);
+	ret = susfs_create_post_eexist(ret, (int)regs->regs[2],
+				       (const char __user *)regs->regs[3],
+				       SUSFS_CREATE_VIEW_LINKAT, false);
 	if (unlikely(ret == -ENOTDIR) &&
 	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
 					  (const char __user *)regs->regs[1]) ||
