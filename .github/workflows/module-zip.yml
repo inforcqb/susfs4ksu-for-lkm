@@ -100,6 +100,8 @@ jobs:
         run: |
           set -euo pipefail
           build="$(git rev-list --count "$SHA")-$(git rev-parse --short "$SHA")"
+          # The file name takes the tag reduced to filename-safe characters, as tools/version.sh does.
+          file="$(printf '%s' "$TAG-$build" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
           name=()
           if grep -q -- '--version-name' tools/pack_module.py; then
             name=(--version-name "$TAG ($build)")
@@ -107,7 +109,7 @@ jobs:
           python tools/pack_module.py --ko-dir assets --insmod assets/susfs_insmod \
             --tag "$TAG" "${name[@]}" --sha "$SHA" --run-id "$RUN" \
             --ddk-images ddk-images.json \
-            --out "dist/susfs_guard_lkm-module-$TAG-$build-arm64.zip"
+            --out "dist/susfs_guard_lkm-module-$file-arm64.zip"
           ls -l dist
       # The .ko set and the loader are attached from the same build, so the release page's
       # assets are as traceable as the ZIP's provenance.json.

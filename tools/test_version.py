@@ -79,6 +79,31 @@ def main():
         r.commit()
         expect(r, "v2.0.0-r10", 2)
 
+        # a development tag cut from a release is not a release, however high it sorts
+        r.git("tag", "-a", "v2.0.0-r10-dev1", "-m", "d", "HEAD~1")
+        r.git("tag", "-a", "v2.0.0-r11-fix-abc1234", "-m", "f", "HEAD~1")
+        expect(r, "v2.0.0-r10", 2)
+
+        # a numeric revision is part of a release, and it sorts by number
+        r = repo("revision")
+        for name in ("v5.0.0-r18.9-1", "v5.0.0-r18.10", "v5.0.0-r18.2"):
+            r.tag(name)
+        r.commit()
+        expect(r, "v5.0.0-r18.10", 2)
+
+        # several tags on the commit: the highest release, whichever was made last
+        r = repo("several")
+        for name in ("v6.0.0-r2", "v6.0.0-r1", "nightly"):
+            r.tag(name)
+        expect(r, "v6.0.0-r2", 1)
+
+        # on a development tag: named after it, since that is the build it marks
+        r = repo("dev")
+        r.tag("v7.0.0-r1")
+        r.commit()
+        r.tag("v7.0.0-r2-dev1")
+        expect(r, "v7.0.0-r2-dev1", 2)
+
         # a release tag that is not an ancestor of HEAD counts too
         r = repo("side")
         main_branch = r.git("rev-parse", "--abbrev-ref", "HEAD")
