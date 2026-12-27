@@ -822,6 +822,20 @@ jobs:
           path: /tmp/susfs_bench
           if-no-files-found: error
 
+      - name: Build strict watchdog hit writer
+        run: |
+          clang --target=aarch64-linux-gnu -O2 -nostdlib -static-pie \
+                -fno-stack-protector -fno-builtin -fuse-ld=lld -Wl,-e,_start \
+                -o /tmp/susfs_watchdog_hit tools/susfs_watchdog_hit.c
+          file /tmp/susfs_watchdog_hit
+
+      - name: Upload strict watchdog hit writer
+        uses: actions/upload-artifact@v6
+        with:
+          name: susfs_watchdog_hit
+          path: /tmp/susfs_watchdog_hit
+          if-no-files-found: error
+
       # Resolves this process's own /proc/self/map_files entries N times, as the uid it is started
       # with.  The map_files layer answers -ENOENT whether or not the reference the callee took is
       # handed over, so the leak is only visible afterwards: an unmount of the mapping's filesystem
