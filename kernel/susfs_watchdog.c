@@ -16,7 +16,7 @@
 #include <linux/init.h>
 #include <linux/kthread.h>
 #include <linux/sched.h>
-#include <linux/sched/types.h>
+#include <uapi/linux/sched/types.h>
 #include <linux/sched/rt.h>
 #include <linux/cpu.h>
 #include <linux/cpumask.h>
