@@ -118,6 +118,7 @@ typedef __INTPTR_TYPE__ sysarg;
 #define SYS_listxattr	11
 #define SYS_removexattr	14
 #define SYS_readlinkat	78
+#define SYS_execveat	281
 #define SYS_unshare	97
 #define SYS_clone	220
 #define SYS_wait4	260
@@ -1120,6 +1121,15 @@ static void trigger_statfs(void)
 	sys6(SYS_statfs, (sysarg)"/system", (sysarg)st, 0, 0, 0, 0);
 }
 
+/* A failing execveat reaches do_open_execat() (the common exec-file open
+ * entry) and returns ENOENT without replacing this process, so the loader
+ * can prove that ret-hook entry out of line too. */
+static void trigger_exec_probe(void)
+{
+	sys6(SYS_execveat, AT_FDCWD,
+	     (sysarg)"/proc/self/susfs_exec_probe_absent", 0, 0, 0, 0);
+}
+
 static void trigger_process_vm(void)
 {
 	struct trigger_iov {
@@ -1278,6 +1288,7 @@ static void probe_trigger_cheap(void)
 	trigger_uname();
 	trigger_statx();
 	trigger_statfs();
+	trigger_exec_probe();
 	trigger_readlink("/proc/self/fd/0");
 	trigger_readlink("/proc/self/exe");
 	trigger_process_vm();

@@ -44,6 +44,7 @@
 #include "susfs_create_policy.h"
 #include "susfs_create_vfs.h"
 #include "sus_path.h"
+#include "sus_path_view.h"
 #include "susfs_log.h"
 
 /* The AArch32 table numbers (arch/arm/tools/syscall.tbl); the native ones come
@@ -527,6 +528,22 @@ static struct susfs_fp_hook errno_hooks[] = {
 
 static struct susfs_hook errno_reg[ARRAY_SIZE(errno_hooks)];
 
+/* Which common inline face covers each errno entry.  The mapping keys off
+ * orig_slot so a table entry can be reordered without silently changing its
+ * coverage; every entry has a distinct orig_slot. */
+static enum sus_path_enotdir_cover
+errno_cover_of(const struct susfs_fp_hook *h)
+{
+	if (h->orig_slot == &errno_orig[ES_EXECVE] ||
+	    h->orig_slot == &errno_orig[ES_EXECVEAT])
+		return SUS_PATH_ENOTDIR_COVER_EXEC;
+	if (h->orig_slot == &errno_orig[ES_RENAMEAT])
+		return SUS_PATH_ENOTDIR_COVER_PARENTAT;
+	/* faccessat/faccessat2/readlinkat/statfs/statfs64/chdir/fchmodat/
+	 * fchownat/utimensat/truncate: all resolve through the lookup entry. */
+	return SUS_PATH_ENOTDIR_COVER_USER_PATH;
+}
+
 static struct susfs_fp_hook create_hooks[] = {
 	{ .nr = __NR_mkdirat, .nr_compat = COMPAT_MKDIRAT_NR,
 	  .name = "create/mkdirat", .sym = "__arm64_sys_mkdirat",
@@ -601,14 +618,27 @@ int susfs_create_gate_init(void)
 
 	/* The errno entries do not carry a create rule: they only translate the
 	 * -ENOTDIR a hidden non-directory leaves on its trailing slash/path walk
-	 * into the -ENOENT a missing name answers.  Install them alongside the
-	 * create family so the listed syscalls stay covered even on a kernel
-	 * where the common entry was inlined into the syscall. */
+	 * into the -ENOENT a missing name answers.  When the common inline ret
+	 * face covering a syscall is armed, that face already translates the
+	 * error at the single path-lookup point; do not install the redundant
+	 * per-syscall FP wrapper.  If the face is absent (map not ready,
+	 * vfs_inline=0, symbol inlined on this KMI, legacy parentat) the
+	 * wrapper remains the fallback so coverage matches the previous fix. */
 	{
+		unsigned int faces = sus_path_enotdir_inline_faces();
 		int errno_installed = 0;
+		int errno_skipped = 0;
 
 		for (i = 0; i < (int)ARRAY_SIZE(errno_hooks); i++) {
 			struct susfs_fp_hook *h = &errno_hooks[i];
+			enum sus_path_enotdir_cover cover = errno_cover_of(h);
+
+			if (sus_path_enotdir_cover_armed(cover, faces)) {
+				errno_skipped++;
+				SUSFS_LOGI("create_gate: %s covered by inline path face - no FP wrapper\n",
+					   h->name);
+				continue;
+			}
 
 			errno_reg[i].owner = "create_gate";
 			errno_reg[i].name = h->name;
@@ -622,8 +652,9 @@ int susfs_create_gate_init(void)
 			}
 			errno_installed++;
 		}
-		SUSFS_LOGI("create_gate: %d of %u errno entries armed for hidden non-directories\n",
-			   errno_installed, (unsigned int)ARRAY_SIZE(errno_hooks));
+		SUSFS_LOGI("create_gate: %d of %u errno entries armed (%d covered by inline faces=0x%x)\n",
+			   errno_installed, (unsigned int)ARRAY_SIZE(errno_hooks),
+			   errno_skipped, faces);
 	}
 
 	SUSFS_LOGI("create_gate armed: %d of %u create entries answer EACCES for hidden names\n",

@@ -52,6 +52,12 @@ bool sus_path_user_rules_present(void);
  * internal kern_path() probe, so lookup hooks neither recurse nor hide the probe result. */
 bool sus_path_lookup_bypassed(void);
 
+/* Bitmask of the inline ENOTDIR ret faces that are actually armed:
+ * SUS_PATH_ENOTDIR_FACE_* from sus_path_view.h.  The create/errno layer asks
+ * this at load time so a syscall whose common entry already translates
+ * -ENOTDIR does not need its own FP wrapper. */
+unsigned int sus_path_enotdir_inline_faces(void);
+
 /* Check whether an -ENOTDIR failure (trailing slash on a hidden regular file, O_DIRECTORY /
  * chdir on a hidden non-directory, or traversal through one) was caused by a path hidden from
  * the current caller.  Returns true if the caller should receive -ENOENT instead. */
