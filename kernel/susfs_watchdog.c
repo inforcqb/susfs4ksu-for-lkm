@@ -115,6 +115,53 @@ static struct task_struct *wd_unload_task;
 static int wd_unload_ret;
 static atomic_t wd_unload_busy = ATOMIC_INIT(0);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+extern void arch_trigger_cpumask_backtrace(const cpumask_t *mask, int exclude_cpu);
+static DECLARE_WAIT_QUEUE_HEAD(wd_nmi_wait);
+static DECLARE_COMPLETION(wd_nmi_done);
+static struct task_struct *wd_nmi_task;
+static atomic_t wd_nmi_cmd = ATOMIC_INIT(0);
+static atomic_t wd_nmi_busy = ATOMIC_INIT(0);
+
+static int wd_nmi_helper_fn(void *data)
+{
+	while (!kthread_should_stop()) {
+		wait_event_interruptible(wd_nmi_wait,
+					 atomic_read(&wd_nmi_cmd) || kthread_should_stop());
+		if (kthread_should_stop())
+			break;
+		if (!atomic_xchg(&wd_nmi_cmd, 0))
+			continue;
+		arch_trigger_cpumask_backtrace(cpu_online_mask, wd_cpu);
+		atomic_set(&wd_nmi_busy, 0);
+		complete(&wd_nmi_done);
+	}
+	return 0;
+}
+
+static int wd_try_nmi(int timeout_ms)
+{
+	unsigned long left;
+
+	if (atomic_cmpxchg(&wd_nmi_busy, 0, 1))
+		return -EBUSY;
+	reinit_completion(&wd_nmi_done);
+	atomic_set(&wd_nmi_cmd, 1);
+	wake_up_interruptible(&wd_nmi_wait);
+	left = wait_for_completion_timeout(&wd_nmi_done,
+					   msecs_to_jiffies(timeout_ms));
+	if (!left)
+		return -ETIMEDOUT;
+	atomic_set(&wd_nmi_busy, 0);
+	return 0;
+}
+#else
+static int wd_try_nmi(int timeout_ms)
+{
+	return -EOPNOTSUPP;
+}
+#endif
+
 struct wd_reg_capture {
 	struct pt_regs regs;
 	call_single_data_t csd;
@@ -385,6 +432,8 @@ static void wd_handle_timeout(void)
 	pr_emerg("susfs_watchdog: keepalive timeout on CPU%d, hits=%llu\n",
 		 wd_cpu, (unsigned long long)atomic64_read(&wd_hits));
 
+	if (wd_try_nmi(watchdog_helper_timeout_ms))
+		pr_warn("susfs_watchdog: NMI backtrace unavailable/failed\n");
 	wd_capture_regs();
 	/* Preserve the kernel log first: CPU hotplug and rmmod may block. */
 	kmsg_dump(KMSG_DUMP_PANIC);
@@ -550,6 +599,14 @@ static int __init susfs_watchdog_init(void)
 		wd_unload_task = NULL;
 		goto fail;
 	}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	wd_nmi_task = kthread_run(wd_nmi_helper_fn, NULL, "susfs_wd_nmi");
+	if (IS_ERR(wd_nmi_task)) {
+		rc = PTR_ERR(wd_nmi_task);
+		wd_nmi_task = NULL;
+		goto fail;
+	}
+#endif
 	wd_task = kthread_create_on_cpu(wd_thread_fn, NULL, (unsigned int)wd_cpu,
 					"susfs_watchdog");
 	if (IS_ERR(wd_task)) {
@@ -568,6 +625,10 @@ fail:
 		kthread_stop(wd_unload_task);
 	if (wd_cpu_task)
 		kthread_stop(wd_cpu_task);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	if (wd_nmi_task)
+		kthread_stop(wd_nmi_task);
+#endif
 	if (wd_filp)
 		filp_close(wd_filp, NULL);
 	if (wd_proc)
@@ -585,6 +646,10 @@ static void __exit susfs_watchdog_exit(void)
 		kthread_stop(wd_unload_task);
 	if (wd_cpu_task)
 		kthread_stop(wd_cpu_task);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	if (wd_nmi_task)
+		kthread_stop(wd_nmi_task);
+#endif
 	if (wd_filp)
 		filp_close(wd_filp, NULL);
 	pr_info("susfs_watchdog: exited\n");
