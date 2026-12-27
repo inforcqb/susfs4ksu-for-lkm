@@ -110,13 +110,11 @@ sus_path_open_creat_errno(bool fs_lookup_err, int lookup_err, bool parent_ro,
  * tests can cover the matrix. */
 #define SUS_PATH_ENOTDIR_FACE_USER_PATH	(1u << 0)	/* user_path_at_empty / user_path_at */
 #define SUS_PATH_ENOTDIR_FACE_PARENTAT	(1u << 1)	/* filename_parentat / __filename_parentat */
-#define SUS_PATH_ENOTDIR_FACE_EXEC	(1u << 2)	/* do_open_execat */
 
 enum sus_path_enotdir_cover {
 	SUS_PATH_ENOTDIR_COVER_NONE = 0,
 	SUS_PATH_ENOTDIR_COVER_USER_PATH,
 	SUS_PATH_ENOTDIR_COVER_PARENTAT,
-	SUS_PATH_ENOTDIR_COVER_EXEC,
 };
 
 static inline bool
@@ -127,8 +125,6 @@ sus_path_enotdir_cover_armed(enum sus_path_enotdir_cover cover, unsigned int fac
 		return (faces & SUS_PATH_ENOTDIR_FACE_USER_PATH) != 0;
 	case SUS_PATH_ENOTDIR_COVER_PARENTAT:
 		return (faces & SUS_PATH_ENOTDIR_FACE_PARENTAT) != 0;
-	case SUS_PATH_ENOTDIR_COVER_EXEC:
-		return (faces & SUS_PATH_ENOTDIR_FACE_EXEC) != 0;
 	case SUS_PATH_ENOTDIR_COVER_NONE:
 	default:
 		return false;

@@ -76,7 +76,6 @@ enum susfs_hook_target {
 	SUSFS_HOOK_TARGET_USER_PATH_AT,		/* fs/namei.c user_path_at (>= 6.12) */
 	SUSFS_HOOK_TARGET_FILENAME_PARENTAT,	/* fs/namei.c filename_parentat */
 	SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7,	/* fs/namei.c __filename_parentat */
-	SUSFS_HOOK_TARGET_DO_OPEN_EXECAT,	/* fs/exec.c do_open_execat */
 	SUSFS_HOOK_TARGET_COUNT
 };
 

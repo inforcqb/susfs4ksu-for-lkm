@@ -95,21 +95,16 @@ int main(void)
 	 * covers its syscall is armed. */
 	assert(!sus_path_enotdir_cover_armed(SUS_PATH_ENOTDIR_COVER_NONE,
 					     SUS_PATH_ENOTDIR_FACE_USER_PATH |
-					     SUS_PATH_ENOTDIR_FACE_PARENTAT |
-					     SUS_PATH_ENOTDIR_FACE_EXEC));
+					     SUS_PATH_ENOTDIR_FACE_PARENTAT));
 	assert(sus_path_enotdir_cover_armed(SUS_PATH_ENOTDIR_COVER_USER_PATH,
 					    SUS_PATH_ENOTDIR_FACE_USER_PATH));
 	assert(!sus_path_enotdir_cover_armed(SUS_PATH_ENOTDIR_COVER_USER_PATH,
 					     SUS_PATH_ENOTDIR_FACE_PARENTAT |
-					     SUS_PATH_ENOTDIR_FACE_EXEC));
+					     0));
 	assert(sus_path_enotdir_cover_armed(SUS_PATH_ENOTDIR_COVER_PARENTAT,
 					    SUS_PATH_ENOTDIR_FACE_PARENTAT));
 	assert(!sus_path_enotdir_cover_armed(SUS_PATH_ENOTDIR_COVER_PARENTAT,
 					     SUS_PATH_ENOTDIR_FACE_USER_PATH));
-	assert(sus_path_enotdir_cover_armed(SUS_PATH_ENOTDIR_COVER_EXEC,
-					    SUS_PATH_ENOTDIR_FACE_EXEC));
-	assert(!sus_path_enotdir_cover_armed(SUS_PATH_ENOTDIR_COVER_EXEC, 0));
-
 	puts("sus_path_view: ok");
 	return 0;
 }

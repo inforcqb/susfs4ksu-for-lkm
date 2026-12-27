@@ -131,21 +131,6 @@ susfs_filename_parentat7_stub:
 	ret
 	.size	susfs_filename_parentat7_stub, . - susfs_filename_parentat7_stub
 
-	.globl	susfs_do_open_execat_stub
-	.type	susfs_do_open_execat_stub, %function
-susfs_do_open_execat_stub:
-	SUSFS_SAVE_ARGS
-	ldr	x16, =susfs_do_open_execat_tramp
-	ldr	x16, [x16]
-	blr	x16
-	str	x0, [sp, #160]
-	mov	x0, sp
-	bl	susfs_do_open_execat_decide
-	ldr	x30, [sp, #152]
-	add	sp, sp, #176
-	ret
-	.size	susfs_do_open_execat_stub, . - susfs_do_open_execat_stub
-
 	/* __arm64_sys_newuname is a PAC entry too; the C wrapper form cannot be
 	 * used on it, so the uname spoof takes the same return-hook route: run
 	 * the original, then rewrite the user buffer from the decision. */
@@ -189,7 +174,4 @@ susfs_filename_parentat_tramp:
 	.quad	0
 	.globl	susfs_filename_parentat7_tramp
 susfs_filename_parentat7_tramp:
-	.quad	0
-	.globl	susfs_do_open_execat_tramp
-susfs_do_open_execat_tramp:
 	.quad	0

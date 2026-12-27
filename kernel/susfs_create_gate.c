@@ -536,7 +536,9 @@ errno_cover_of(const struct susfs_fp_hook *h)
 {
 	if (h->orig_slot == &errno_orig[ES_EXECVE] ||
 	    h->orig_slot == &errno_orig[ES_EXECVEAT])
-		return SUS_PATH_ENOTDIR_COVER_EXEC;
+		/* execve/execveat are not covered by a lookup/parentat face;
+		 * keep their FP wrappers until a separate exec face is proven. */
+		return SUS_PATH_ENOTDIR_COVER_NONE;
 	if (h->orig_slot == &errno_orig[ES_RENAMEAT])
 		return SUS_PATH_ENOTDIR_COVER_PARENTAT;
 	/* faccessat/faccessat2/readlinkat/statfs/statfs64/chdir/fchmodat/

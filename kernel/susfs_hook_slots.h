@@ -70,10 +70,6 @@
 	 * family; the 7-argument spelling is __filename_parentat on the trees \
 	 * that carry it. */ \
 	X(FILENAME_PARENTAT,		filename_parentat)	\
-	X(FILENAME_PARENTAT_7,		__filename_parentat)	\
-	/* do_open_execat is the common exec-file open entry below \
-	 * do_execveat_common; it carries the fd and struct filename * and does \
-	 * not consume the name, so a ret hook can translate its ENOTDIR. */ \
-	X(DO_OPEN_EXECAT,		do_open_execat)
+	X(FILENAME_PARENTAT_7,		__filename_parentat)
 
 #endif /* _SUSFS_HOOK_SLOTS_H */

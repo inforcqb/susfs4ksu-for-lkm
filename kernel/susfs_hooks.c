@@ -262,8 +262,6 @@ extern void susfs_filename_parentat_stub(void);
 extern unsigned long susfs_filename_parentat_tramp;
 extern void susfs_filename_parentat7_stub(void);
 extern unsigned long susfs_filename_parentat7_tramp;
-extern void susfs_do_open_execat_stub(void);
-extern unsigned long susfs_do_open_execat_tramp;
 
 static long __nocfi
 susfs_lookup_decide(struct path *path, long ret,
@@ -378,21 +376,6 @@ long __nocfi susfs_filename_parentat_decide(unsigned long *saved)
 long __nocfi susfs_filename_parentat7_decide(unsigned long *saved)
 {
 	return susfs_parentat_decide(saved);
-}
-
-/* do_open_execat(fd, struct filename *name, flags) returns struct file * or
- * ERR_PTR; the caller keeps the name alive, so the ret hook can translate
- * -ENOTDIR here for both execve and execveat (native and compat). */
-long __nocfi susfs_do_open_execat_decide(unsigned long *saved)
-{
-	struct file *file = (struct file *)saved[20];
-	const struct filename *fname = (const struct filename *)saved[1];
-
-	if (IS_ERR(file) && PTR_ERR(file) == -ENOTDIR && fname &&
-	    !IS_ERR(fname) && fname->name &&
-	    sus_path_enotdir_hidden((int)saved[0], fname->name))
-		return (long)ERR_PTR(-ENOENT);
-	return (long)file;
 }
 
 /* path_openat returns struct file *, not a path: the decision runs after the
@@ -510,8 +493,7 @@ static struct hook_target *target_of(enum susfs_hook_target target)
 	    target != SUSFS_HOOK_TARGET_USER_PATH_AT_EMPTY &&
 	    target != SUSFS_HOOK_TARGET_USER_PATH_AT &&
 	    target != SUSFS_HOOK_TARGET_FILENAME_PARENTAT &&
-	    target != SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7 &&
-	    target != SUSFS_HOOK_TARGET_DO_OPEN_EXECAT)
+	    target != SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7)
 		return NULL;
 	return &targets[target];
 }
@@ -743,16 +725,6 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 #else
 		return SUSFS_HOOK_INSTALL_FAILED;
 #endif
-	}
-	if (t->slot == SUSFS_HOOK_DO_OPEN_EXECAT) {
-		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
-					 (unsigned long)susfs_do_open_execat_stub,
-					 &susfs_do_open_execat_tramp);
-		if (rc)
-			return SUSFS_HOOK_INSTALL_FAILED;
-		t->backend = BACKEND_INLINE;
-		t->installed = true;
-		return SUSFS_HOOK_OK;
 	}
 	if (t->slot == SUSFS_HOOK_ARM64_SYS_NEWUNAME) {
 		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
@@ -1310,7 +1282,6 @@ static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
 	[SUSFS_HOOK_TARGET_USER_PATH_AT]		= { "user_path_at", SUSFS_HOOK_USER_PATH_AT, NULL },
 	[SUSFS_HOOK_TARGET_FILENAME_PARENTAT]		= { "filename_parentat", SUSFS_HOOK_FILENAME_PARENTAT, NULL },
 	[SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7]		= { "__filename_parentat", SUSFS_HOOK_FILENAME_PARENTAT_7, NULL },
-	[SUSFS_HOOK_TARGET_DO_OPEN_EXECAT]		= { "do_open_execat", SUSFS_HOOK_DO_OPEN_EXECAT, NULL },
 };
 
 int susfs_hooks_init(void)

@@ -3199,7 +3199,6 @@ static bool sus_path_user_path_empty_hooked;
 static bool sus_path_user_path_hooked;
 static bool sus_path_parentat_hooked;
 static bool sus_path_parentat7_hooked;
-static bool sus_path_do_open_exec_hooked;
 /* The inline faces now walk the resolved dentry chain (sus_path_path_hidden),
  * so they cover every component like fs/namei.c does, and stay the fast path
  * by default.  The LSM faces remain for the DAC-denied cases. */
@@ -3328,12 +3327,6 @@ static struct susfs_hook sus_path_parentat7_hook = {
 	.target = SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7,
 };
 
-static struct susfs_hook sus_path_do_open_exec_hook = {
-	.owner = "sus_path",
-	.name = "fs:do_open_execat",
-	.target = SUSFS_HOOK_TARGET_DO_OPEN_EXECAT,
-};
-
 unsigned int sus_path_enotdir_inline_faces(void)
 {
 	unsigned int faces = 0;
@@ -3342,8 +3335,6 @@ unsigned int sus_path_enotdir_inline_faces(void)
 		faces |= SUS_PATH_ENOTDIR_FACE_USER_PATH;
 	if (sus_path_parentat_hooked || sus_path_parentat7_hooked)
 		faces |= SUS_PATH_ENOTDIR_FACE_PARENTAT;
-	if (sus_path_do_open_exec_hooked)
-		faces |= SUS_PATH_ENOTDIR_FACE_EXEC;
 	return faces;
 }
 
@@ -3461,11 +3452,6 @@ int sus_path_init(void)
         if (sus_path_parentat7_hooked)
             SUSFS_LOGI("sus_path: __filename_parentat errno face armed (inline)\n");
 
-        sus_path_do_open_exec_hooked =
-            !susfs_hook_register_assign(&sus_path_do_open_exec_hook,
-                                        SUSFS_HOOK_BACKEND_INLINE);
-        if (sus_path_do_open_exec_hooked)
-            SUSFS_LOGI("sus_path: do_open_execat errno face armed (inline)\n");
     }
     if (!sus_path_lookup_file_hooked && !sus_path_lookup_hooked &&
         !sus_path_openat_hooked && !sus_path_open_hooked) {
@@ -3647,10 +3633,6 @@ void sus_path_exit(void)
     if (sus_path_parentat7_hooked) {
         susfs_hook_unregister(&sus_path_parentat7_hook);
         sus_path_parentat7_hooked = false;
-    }
-    if (sus_path_do_open_exec_hooked) {
-        susfs_hook_unregister(&sus_path_do_open_exec_hook);
-        sus_path_do_open_exec_hooked = false;
     }
     if (sus_path_perm_hook.entry)
         susfs_hook_unregister(&sus_path_reg_perm_hook);
