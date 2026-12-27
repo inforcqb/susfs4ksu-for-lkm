@@ -12,6 +12,7 @@
  * the final fallback.  It never tries to delete_module() itself.
  */
 #include <linux/kernel.h>
+#include <linux/version.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/kthread.h>
@@ -43,6 +44,12 @@
  * they are present in kallsyms and filled by the loader. */
 extern int cpu_down(unsigned int cpu);
 extern int cpu_up(unsigned int cpu);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && \
+    LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+struct device;
+extern struct device *get_cpu_device(unsigned int cpu);
+extern int cpu_device_up(struct device *dev);
+#endif
 
 static int watchdog_cpu = -1;
 module_param(watchdog_cpu, int, 0644);
@@ -172,7 +179,17 @@ static int wd_cpu_helper_fn(void *data)
 				continue;
 			}
 			for_each_cpu(cpu, &wd_downed_mask) {
-				int rc = cpu_up((unsigned int)cpu);
+				int rc;
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && \
+    LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+				{
+					struct device *dev = get_cpu_device((unsigned int)cpu);
+					rc = dev ? cpu_device_up(dev) : -ENODEV;
+				}
+#else
+				rc = cpu_up((unsigned int)cpu);
+#endif
 
 				if (rc) {
 					pr_err("susfs_watchdog: cpu_up(%d) = %d\n", cpu, rc);
