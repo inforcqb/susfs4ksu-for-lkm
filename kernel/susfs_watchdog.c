@@ -27,6 +27,9 @@
 #include <linux/atomic.h>
 #include <linux/completion.h>
 #include <linux/wait.h>
+#include <linux/smp.h>
+#include <asm/irq_regs.h>
+#include <asm/ptrace.h>
 #include <linux/proc_fs.h>
 #include <linux/uaccess.h>
 #include <linux/fs.h>
@@ -110,6 +113,91 @@ static DECLARE_COMPLETION(wd_unload_done);
 static struct task_struct *wd_unload_task;
 static int wd_unload_ret;
 static atomic_t wd_unload_busy = ATOMIC_INIT(0);
+
+struct wd_reg_capture {
+	struct pt_regs regs;
+	call_single_data_t csd;
+	int ready;
+	int valid;
+};
+static struct wd_reg_capture wd_caps[NR_CPUS];
+
+static void wd_capture_ipi(void *info)
+{
+	struct wd_reg_capture *c = info;
+	struct pt_regs *regs = get_irq_regs();
+
+	if (!regs)
+		regs = task_pt_regs(current);
+	if (regs) {
+		memcpy(&c->regs, regs, sizeof(c->regs));
+		WRITE_ONCE(c->valid, 1);
+	}
+	smp_store_release(&c->ready, 1);
+}
+
+static void wd_print_regs(int cpu, const struct pt_regs *r)
+{
+	pr_emerg("susfs_watchdog: regs cpu%d pc=%016llx pstate=%016llx sp=%016llx\n",
+		 cpu, (unsigned long long)r->pc, (unsigned long long)r->pstate,
+		 (unsigned long long)r->sp);
+	pr_emerg("susfs_watchdog: regs cpu%d x0=%016llx x1=%016llx x2=%016llx x3=%016llx x4=%016llx x5=%016llx x6=%016llx x7=%016llx\n",
+		 cpu, (unsigned long long)r->regs[0], (unsigned long long)r->regs[1],
+		 (unsigned long long)r->regs[2], (unsigned long long)r->regs[3],
+		 (unsigned long long)r->regs[4], (unsigned long long)r->regs[5],
+		 (unsigned long long)r->regs[6], (unsigned long long)r->regs[7]);
+	pr_emerg("susfs_watchdog: regs cpu%d x8=%016llx x9=%016llx x10=%016llx x11=%016llx x12=%016llx x13=%016llx x14=%016llx x15=%016llx\n",
+		 cpu, (unsigned long long)r->regs[8], (unsigned long long)r->regs[9],
+		 (unsigned long long)r->regs[10], (unsigned long long)r->regs[11],
+		 (unsigned long long)r->regs[12], (unsigned long long)r->regs[13],
+		 (unsigned long long)r->regs[14], (unsigned long long)r->regs[15]);
+	pr_emerg("susfs_watchdog: regs cpu%d x16=%016llx x17=%016llx x18=%016llx x19=%016llx x20=%016llx x21=%016llx x22=%016llx x23=%016llx\n",
+		 cpu, (unsigned long long)r->regs[16], (unsigned long long)r->regs[17],
+		 (unsigned long long)r->regs[18], (unsigned long long)r->regs[19],
+		 (unsigned long long)r->regs[20], (unsigned long long)r->regs[21],
+		 (unsigned long long)r->regs[22], (unsigned long long)r->regs[23]);
+	pr_emerg("susfs_watchdog: regs cpu%d x24=%016llx x25=%016llx x26=%016llx x27=%016llx x28=%016llx x29=%016llx x30=%016llx\n",
+		 cpu, (unsigned long long)r->regs[24], (unsigned long long)r->regs[25],
+		 (unsigned long long)r->regs[26], (unsigned long long)r->regs[27],
+		 (unsigned long long)r->regs[28], (unsigned long long)r->regs[29],
+		 (unsigned long long)r->regs[30]);
+}
+
+static void wd_capture_regs(void)
+{
+	int cpu;
+
+	for_each_online_cpu(cpu) {
+		struct wd_reg_capture *c = &wd_caps[cpu];
+		unsigned long deadline;
+
+		if (cpu == wd_cpu)
+			continue;
+		memset(c, 0, sizeof(*c));
+		c->csd.func = wd_capture_ipi;
+		c->csd.info = c;
+		smp_wmb();
+		if (smp_call_function_single_async((unsigned int)cpu, &c->csd) != 0) {
+			pr_emerg("susfs_watchdog: regs cpu%d no IPI (queue failed)\n", cpu);
+			continue;
+		}
+		deadline = jiffies + msecs_to_jiffies(200);
+		while (!smp_load_acquire(&c->ready) && time_before(jiffies, deadline))
+			cpu_relax();
+		if (!smp_load_acquire(&c->ready))
+			pr_emerg("susfs_watchdog: regs cpu%d no IPI response\n", cpu);
+	}
+	pr_emerg("susfs_watchdog: regs cpu%d watchdog thread (live context not captured)\n",
+		 wd_cpu);
+	for_each_online_cpu(cpu) {
+		if (cpu == wd_cpu)
+			continue;
+		if (READ_ONCE(wd_caps[cpu].valid))
+			wd_print_regs(cpu, &wd_caps[cpu].regs);
+		else
+			pr_emerg("susfs_watchdog: regs cpu%d unavailable\n", cpu);
+	}
+}
 
 /* ---- keepalive node ---- */
 
@@ -288,6 +376,7 @@ static void wd_handle_timeout(void)
 	pr_emerg("susfs_watchdog: keepalive timeout on CPU%d, hits=%llu\n",
 		 wd_cpu, (unsigned long long)atomic64_read(&wd_hits));
 
+	wd_capture_regs();
 	/* Preserve the kernel log first: CPU hotplug and rmmod may block. */
 	kmsg_dump(KMSG_DUMP_PANIC);
 
