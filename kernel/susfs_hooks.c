@@ -28,6 +28,7 @@
 #include <linux/seq_file.h>
 #include <linux/mutex.h>
 #include <linux/string.h>
+#include <linux/version.h>
 #include "susfs_hooks.h"
 #include "susfs_hook_engine.h"
 #include "susfs_fp_hook.h"
@@ -253,6 +254,14 @@ extern void susfs_path_lookupat_stub(void);
 extern unsigned long susfs_path_lookupat_tramp;
 extern void susfs_filename_lookup_stub(void);
 extern unsigned long susfs_filename_lookup_tramp;
+extern void susfs_user_path_at_empty_stub(void);
+extern unsigned long susfs_user_path_at_empty_tramp;
+extern void susfs_user_path_at_stub(void);
+extern unsigned long susfs_user_path_at_tramp;
+extern void susfs_filename_parentat_stub(void);
+extern unsigned long susfs_filename_parentat_tramp;
+extern void susfs_filename_parentat7_stub(void);
+extern unsigned long susfs_filename_parentat7_tramp;
 
 static long __nocfi
 susfs_lookup_decide(struct path *path, long ret,
@@ -305,6 +314,68 @@ long __nocfi susfs_filename_lookup_decide(unsigned long *saved)
 	}
 	return susfs_lookup_decide((struct path *)saved[3], (long)ret,
 				   SUSFS_HOOK_TARGET_FILENAME_LOOKUP);
+}
+
+/* The lookup-family syscalls (faccessat/faccessat2, readlinkat, statfs,
+ * chdir, chmod, chown, utimensat, truncate, ...) all enter through
+ * user_path_at_empty (<= 6.11) or user_path_at (>= 6.12).  Neither reports
+ * the hidden path through the lookup ret hooks when the call is inlined into
+ * the syscall, and the missing path answers ENOENT while a hidden
+ * non-directory can still fail with ENOTDIR on the trailing slash/path walk.
+ * Translate that one return value here so every caller of the common entry
+ * agrees with the missing path.
+ */
+static long __nocfi susfs_user_path_decide(unsigned long *saved)
+{
+	int ret = (int)saved[20];
+
+	if (unlikely(ret == -ENOTDIR) &&
+	    sus_path_enotdir_hidden_user((int)saved[0],
+					 (const char __user *)saved[1]))
+		return -ENOENT;
+	return (long)ret;
+}
+
+long __nocfi susfs_user_path_at_empty_decide(unsigned long *saved)
+{
+	return susfs_user_path_decide(saved);
+}
+
+long __nocfi susfs_user_path_at_decide(unsigned long *saved)
+{
+	return susfs_user_path_decide(saved);
+}
+
+/* filename_parentat()/__filename_parentat() is the common entry of the
+ * create/rename/unlink family (including the legacy AArch32 spellings).
+ * Before 5.15 the ABI returns struct filename * and consumes the name on
+ * failure, so the name cannot be read after the call; the >= 5.15 ABI returns
+ * int and keeps the caller's name, which is the one this ret hook translates.
+ */
+static long __nocfi susfs_parentat_decide(unsigned long *saved)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+	const struct filename *fname = (const struct filename *)saved[1];
+	int ret = (int)saved[20];
+
+	if (unlikely(ret == -ENOTDIR) && fname && !IS_ERR(fname) &&
+	    fname->name &&
+	    sus_path_enotdir_hidden((int)saved[0], fname->name))
+		return -ENOENT;
+	return (long)ret;
+#else
+	return (long)saved[20];
+#endif
+}
+
+long __nocfi susfs_filename_parentat_decide(unsigned long *saved)
+{
+	return susfs_parentat_decide(saved);
+}
+
+long __nocfi susfs_filename_parentat7_decide(unsigned long *saved)
+{
+	return susfs_parentat_decide(saved);
 }
 
 /* path_openat returns struct file *, not a path: the decision runs after the
@@ -418,7 +489,11 @@ static struct hook_target *target_of(enum susfs_hook_target target)
 	    target != SUSFS_HOOK_TARGET_SHOW_MAP &&
 	    target != SUSFS_HOOK_TARGET_SHOW_SMAP &&
 	    target != SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID &&
-	    target != SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX)
+	    target != SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX &&
+	    target != SUSFS_HOOK_TARGET_USER_PATH_AT_EMPTY &&
+	    target != SUSFS_HOOK_TARGET_USER_PATH_AT &&
+	    target != SUSFS_HOOK_TARGET_FILENAME_PARENTAT &&
+	    target != SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7)
 		return NULL;
 	return &targets[target];
 }
@@ -602,6 +677,54 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		t->backend = BACKEND_INLINE;
 		t->installed = true;
 		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_USER_PATH_AT_EMPTY) {
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_user_path_at_empty_stub,
+					 &susfs_user_path_at_empty_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_USER_PATH_AT) {
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_user_path_at_stub,
+					 &susfs_user_path_at_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_FILENAME_PARENTAT) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_filename_parentat_stub,
+					 &susfs_filename_parentat_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+#else
+		return SUSFS_HOOK_INSTALL_FAILED;
+#endif
+	}
+	if (t->slot == SUSFS_HOOK_FILENAME_PARENTAT_7) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_filename_parentat7_stub,
+					 &susfs_filename_parentat7_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+#else
+		return SUSFS_HOOK_INSTALL_FAILED;
+#endif
 	}
 	if (t->slot == SUSFS_HOOK_ARM64_SYS_NEWUNAME) {
 		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
@@ -1155,6 +1278,10 @@ static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
 	[SUSFS_HOOK_TARGET_PROC_FD_LINK]		= { "proc_fd_link", SUSFS_HOOK_PROC_FD_LINK, NULL },
 	[SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID]		= { "security_context_to_sid_core", -1, NULL },
 	[SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX]		= { "security_sid_to_context", -1, NULL },
+	[SUSFS_HOOK_TARGET_USER_PATH_AT_EMPTY]		= { "user_path_at_empty", SUSFS_HOOK_USER_PATH_AT_EMPTY, NULL },
+	[SUSFS_HOOK_TARGET_USER_PATH_AT]		= { "user_path_at", SUSFS_HOOK_USER_PATH_AT, NULL },
+	[SUSFS_HOOK_TARGET_FILENAME_PARENTAT]		= { "filename_parentat", SUSFS_HOOK_FILENAME_PARENTAT, NULL },
+	[SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7]		= { "__filename_parentat", SUSFS_HOOK_FILENAME_PARENTAT_7, NULL },
 };
 
 int susfs_hooks_init(void)

@@ -72,6 +72,10 @@ enum susfs_hook_target {
 	SUSFS_HOOK_TARGET_PROC_FD_LINK,		/* fs/proc/fd.c proc_fd_link */
 	SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID,	/* security_context_to_sid_core ret */
 	SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX,	/* security_sid_to_context ret */
+	SUSFS_HOOK_TARGET_USER_PATH_AT_EMPTY,	/* fs/namei.c user_path_at_empty */
+	SUSFS_HOOK_TARGET_USER_PATH_AT,		/* fs/namei.c user_path_at (>= 6.12) */
+	SUSFS_HOOK_TARGET_FILENAME_PARENTAT,	/* fs/namei.c filename_parentat */
+	SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7,	/* fs/namei.c __filename_parentat */
 	SUSFS_HOOK_TARGET_COUNT
 };
 

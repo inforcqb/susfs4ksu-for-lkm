@@ -11,10 +11,12 @@
 
 #ifdef __KERNEL__
 #include <linux/types.h>
+#include <linux/errno.h>
 #else
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <errno.h>
 typedef uint64_t u64;
 typedef uint32_t u32;
 typedef uint32_t uid_t;
@@ -78,6 +80,27 @@ sus_path_decide_core(const struct sus_path_view *v)
 
 	/* The dirent filter has no inode, so it cannot apply the owner exception. */
 	return v->caller_is_app ? SUS_PATH_HIDE : SUS_PATH_PASS;
+}
+
+/* What a hidden path should answer to open(..., O_CREAT): match the error a
+ * missing name in the same parent would produce.  A filesystem whose lookup
+ * fails for a missing name (procfs, securityfs, ...) reports that lookup error
+ * before the create permission is considered; otherwise a read-only mount is
+ * EROFS and a parent the caller may not create in is its inode_permission
+ * error.  When the parent is writable and creation would succeed there is no
+ * error to copy: the hidden name must not be created (or opened), and -ENOENT
+ * is the absence answer that does not advertise the hidden inode. */
+static inline int
+sus_path_open_creat_errno(bool fs_lookup_err, int lookup_err, bool parent_ro,
+			  int perm_err)
+{
+	if (fs_lookup_err)
+		return lookup_err;
+	if (parent_ro)
+		return -EROFS;
+	if (perm_err)
+		return perm_err;
+	return -ENOENT;
 }
 
 #endif /* __SUS_PATH_VIEW_H */

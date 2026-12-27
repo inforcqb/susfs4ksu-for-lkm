@@ -59,6 +59,17 @@
 	X(PATH_LOOKUPAT,		path_lookupat)		\
 	/* /proc/<pid>/fd/<N> link resolution (fs/proc/fd.c): shares the \
 	 * ei->op.proc_get_link ABI with map_files_get_link. */ \
-	X(PROC_FD_LINK,			proc_fd_link)
+	X(PROC_FD_LINK,			proc_fd_link)		\
+	/* The two names are the same common path entry on different kernels: \
+	 * <= 6.11 exports user_path_at_empty (user_path_at is an inline wrapper \
+	 * in the header), >= 6.12 exports user_path_at itself.  Either one \
+	 * reaches the lookup-family syscalls whose -ENOTDIR must be translated. */ \
+	X(USER_PATH_AT_EMPTY,		user_path_at_empty)	\
+	X(USER_PATH_AT,			user_path_at)		\
+	/* filename_parentat is the common entry of the create/rename/unlink \
+	 * family; the 7-argument spelling is __filename_parentat on the trees \
+	 * that carry it. */ \
+	X(FILENAME_PARENTAT,		filename_parentat)	\
+	X(FILENAME_PARENTAT_7,		__filename_parentat)
 
 #endif /* _SUSFS_HOOK_SLOTS_H */

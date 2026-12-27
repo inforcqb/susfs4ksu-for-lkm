@@ -34,6 +34,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/fs.h>
+#include <linux/fcntl.h>
 #include <asm/unistd.h>
 
 #include "susfs_create_gate.h"
@@ -54,6 +55,18 @@
 #define COMPAT_LINKAT_NR	330
 #define COMPAT_UNLINKAT_NR	328
 #define COMPAT_RENAMEAT2_NR	382
+#define COMPAT_FACCESSAT_NR	334
+#define COMPAT_FACCESSAT2_NR	439
+#define COMPAT_READLINKAT_NR	332
+#define COMPAT_EXECVE_NR	11
+#define COMPAT_EXECVEAT_NR	387
+#define COMPAT_STATFS_NR	99
+#define COMPAT_RENAMEAT_NR	329
+#define COMPAT_CHDIR_NR		12
+#define COMPAT_FCHMODAT_NR	333
+#define COMPAT_FCHOWNAT_NR	325
+#define COMPAT_UTIMENSAT_NR	348
+#define COMPAT_TRUNCATE_NR	92
 
 static susfs_syscall_fn_t create_orig(enum susfs_create_syscall id)
 {
@@ -298,6 +311,200 @@ static __nocfi noinline long create_wrap_compat_renameat2(const struct pt_regs *
 	return ret;
 }
 
+/* Explicit -ENOTDIR -> -ENOENT entries for the lookup-family syscalls whose
+ * user_path_at_empty/user_path_at or filename_parentat hook may be inlined on
+ * a given kernel (and for map-not-ready loads, where inline hooks are not
+ * armed at all).  The common-entry hooks in sus_path/susfs_hooks remain the
+ * broad face; these keep the named syscall set deterministic.  A syscall that
+ * mount_mnt or another layer wraps later simply chains around us. */
+enum errno_syscall_id {
+	ES_FACCESSAT,
+	ES_FACCESSAT2,
+	ES_READLINKAT,
+	ES_EXECVEAT,
+	ES_EXECVE,
+	ES_STATFS,
+	ES_STATFS64,
+	ES_CHDIR,
+	ES_FCHMODAT,
+	ES_FCHOWNAT,
+	ES_UTIMENSAT,
+	ES_TRUNCATE,
+	ES_RENAMEAT,
+	ES_COUNT,
+};
+
+static susfs_syscall_fn_t errno_orig[ES_COUNT];
+static susfs_syscall_fn_t errno_orig_compat[ES_COUNT];
+
+#define ERRNO_AT_WRAP(name, id)					\
+static __nocfi noinline long errno_wrap_##name(const struct pt_regs *regs) \
+{								\
+	susfs_syscall_fn_t orig = READ_ONCE(errno_orig[id]);	\
+	if (!orig)						\
+		return -ENOSYS;					\
+	return create_post_enotdir(orig(regs), (int)regs->regs[0], \
+				   (const char __user *)regs->regs[1]); \
+}								\
+static __nocfi noinline long errno_wrap_compat_##name(const struct pt_regs *regs) \
+{								\
+	susfs_syscall_fn_t orig = READ_ONCE(errno_orig_compat[id]); \
+	if (!orig)						\
+		return -ENOSYS;					\
+	return create_post_enotdir(orig(regs), (int)regs->regs[0], \
+				   (const char __user *)regs->regs[1]); \
+}
+
+#define ERRNO_PATH_WRAP(name, id)				\
+static __nocfi noinline long errno_wrap_##name(const struct pt_regs *regs) \
+{								\
+	susfs_syscall_fn_t orig = READ_ONCE(errno_orig[id]);	\
+	if (!orig)						\
+		return -ENOSYS;					\
+	return create_post_enotdir(orig(regs), AT_FDCWD,	\
+				   (const char __user *)regs->regs[0]); \
+}								\
+static __nocfi noinline long errno_wrap_compat_##name(const struct pt_regs *regs) \
+{								\
+	susfs_syscall_fn_t orig = READ_ONCE(errno_orig_compat[id]); \
+	if (!orig)						\
+		return -ENOSYS;					\
+	return create_post_enotdir(orig(regs), AT_FDCWD,	\
+				   (const char __user *)regs->regs[0]); \
+}
+
+ERRNO_AT_WRAP(faccessat, ES_FACCESSAT)
+ERRNO_AT_WRAP(faccessat2, ES_FACCESSAT2)
+ERRNO_AT_WRAP(readlinkat, ES_READLINKAT)
+ERRNO_AT_WRAP(execveat, ES_EXECVEAT)
+ERRNO_AT_WRAP(fchmodat, ES_FCHMODAT)
+ERRNO_AT_WRAP(fchownat, ES_FCHOWNAT)
+ERRNO_AT_WRAP(utimensat, ES_UTIMENSAT)
+ERRNO_PATH_WRAP(execve, ES_EXECVE)
+ERRNO_PATH_WRAP(statfs, ES_STATFS)
+ERRNO_PATH_WRAP(statfs64, ES_STATFS64)
+ERRNO_PATH_WRAP(chdir, ES_CHDIR)
+ERRNO_PATH_WRAP(truncate, ES_TRUNCATE)
+
+#define ERRNO_RENAMEAT_WRAP(name, id)				\
+static __nocfi noinline long errno_wrap_##name(const struct pt_regs *regs) \
+{								\
+	susfs_syscall_fn_t orig = READ_ONCE(errno_orig[id]);	\
+	long ret;						\
+	if (!orig)						\
+		return -ENOSYS;					\
+	ret = orig(regs);					\
+	if (unlikely(ret == -ENOTDIR) &&			\
+	    (sus_path_enotdir_hidden_user((int)regs->regs[0],	\
+					  (const char __user *)regs->regs[1]) || \
+	     sus_path_enotdir_hidden_user((int)regs->regs[2],	\
+					  (const char __user *)regs->regs[3]))) \
+		return -ENOENT;					\
+	return ret;						\
+}								\
+static __nocfi noinline long errno_wrap_compat_##name(const struct pt_regs *regs) \
+{								\
+	susfs_syscall_fn_t orig = READ_ONCE(errno_orig_compat[id]); \
+	long ret;						\
+	if (!orig)						\
+		return -ENOSYS;					\
+	ret = orig(regs);					\
+	if (unlikely(ret == -ENOTDIR) &&			\
+	    (sus_path_enotdir_hidden_user((int)regs->regs[0],	\
+					  (const char __user *)regs->regs[1]) || \
+	     sus_path_enotdir_hidden_user((int)regs->regs[2],	\
+					  (const char __user *)regs->regs[3]))) \
+		return -ENOENT;					\
+	return ret;						\
+}
+
+ERRNO_RENAMEAT_WRAP(renameat, ES_RENAMEAT)
+
+static struct susfs_fp_hook errno_hooks[] = {
+	{ .nr = __NR_faccessat, .nr_compat = COMPAT_FACCESSAT_NR,
+	  .name = "errno/faccessat", .sym = "__arm64_sys_faccessat",
+	  .wrapper = errno_wrap_faccessat,
+	  .wrapper_compat = errno_wrap_compat_faccessat,
+	  .orig_slot = &errno_orig[ES_FACCESSAT],
+	  .orig_slot_compat = &errno_orig_compat[ES_FACCESSAT] },
+	{ .nr = __NR_faccessat2, .nr_compat = COMPAT_FACCESSAT2_NR,
+	  .name = "errno/faccessat2", .sym = "__arm64_sys_faccessat2",
+	  .wrapper = errno_wrap_faccessat2,
+	  .wrapper_compat = errno_wrap_compat_faccessat2,
+	  .orig_slot = &errno_orig[ES_FACCESSAT2],
+	  .orig_slot_compat = &errno_orig_compat[ES_FACCESSAT2] },
+	{ .nr = __NR_readlinkat, .nr_compat = COMPAT_READLINKAT_NR,
+	  .name = "errno/readlinkat", .sym = "__arm64_sys_readlinkat",
+	  .wrapper = errno_wrap_readlinkat,
+	  .wrapper_compat = errno_wrap_compat_readlinkat,
+	  .orig_slot = &errno_orig[ES_READLINKAT],
+	  .orig_slot_compat = &errno_orig_compat[ES_READLINKAT] },
+	{ .nr = __NR_execveat, .nr_compat = COMPAT_EXECVEAT_NR,
+	  .name = "errno/execveat", .sym = "__arm64_sys_execveat",
+	  .wrapper = errno_wrap_execveat,
+	  .wrapper_compat = errno_wrap_compat_execveat,
+	  .orig_slot = &errno_orig[ES_EXECVEAT],
+	  .orig_slot_compat = &errno_orig_compat[ES_EXECVEAT] },
+	{ .nr = __NR_execve, .nr_compat = COMPAT_EXECVE_NR,
+	  .name = "errno/execve", .sym = "__arm64_sys_execve",
+	  .wrapper = errno_wrap_execve,
+	  .wrapper_compat = errno_wrap_compat_execve,
+	  .orig_slot = &errno_orig[ES_EXECVE],
+	  .orig_slot_compat = &errno_orig_compat[ES_EXECVE] },
+	{ .nr = __NR_statfs, .nr_compat = COMPAT_STATFS_NR,
+	  .name = "errno/statfs", .sym = "__arm64_sys_statfs",
+	  .wrapper = errno_wrap_statfs,
+	  .wrapper_compat = errno_wrap_compat_statfs,
+	  .orig_slot = &errno_orig[ES_STATFS],
+	  .orig_slot_compat = &errno_orig_compat[ES_STATFS] },
+	/* AArch32-only: the 32-bit bionic uses statfs64 (266), which has no
+	 * native arm64 entry. */
+	{ .nr = -1, .nr_compat = 266,
+	  .name = "errno/statfs64", .sym = "__arm64_compat_sys_statfs64",
+	  .wrapper = errno_wrap_statfs64,
+	  .wrapper_compat = errno_wrap_compat_statfs64,
+	  .orig_slot = &errno_orig[ES_STATFS64],
+	  .orig_slot_compat = &errno_orig_compat[ES_STATFS64] },
+	{ .nr = __NR_chdir, .nr_compat = COMPAT_CHDIR_NR,
+	  .name = "errno/chdir", .sym = "__arm64_sys_chdir",
+	  .wrapper = errno_wrap_chdir,
+	  .wrapper_compat = errno_wrap_compat_chdir,
+	  .orig_slot = &errno_orig[ES_CHDIR],
+	  .orig_slot_compat = &errno_orig_compat[ES_CHDIR] },
+	{ .nr = __NR_fchmodat, .nr_compat = COMPAT_FCHMODAT_NR,
+	  .name = "errno/fchmodat", .sym = "__arm64_sys_fchmodat",
+	  .wrapper = errno_wrap_fchmodat,
+	  .wrapper_compat = errno_wrap_compat_fchmodat,
+	  .orig_slot = &errno_orig[ES_FCHMODAT],
+	  .orig_slot_compat = &errno_orig_compat[ES_FCHMODAT] },
+	{ .nr = __NR_fchownat, .nr_compat = COMPAT_FCHOWNAT_NR,
+	  .name = "errno/fchownat", .sym = "__arm64_sys_fchownat",
+	  .wrapper = errno_wrap_fchownat,
+	  .wrapper_compat = errno_wrap_compat_fchownat,
+	  .orig_slot = &errno_orig[ES_FCHOWNAT],
+	  .orig_slot_compat = &errno_orig_compat[ES_FCHOWNAT] },
+	{ .nr = __NR_utimensat, .nr_compat = COMPAT_UTIMENSAT_NR,
+	  .name = "errno/utimensat", .sym = "__arm64_sys_utimensat",
+	  .wrapper = errno_wrap_utimensat,
+	  .wrapper_compat = errno_wrap_compat_utimensat,
+	  .orig_slot = &errno_orig[ES_UTIMENSAT],
+	  .orig_slot_compat = &errno_orig_compat[ES_UTIMENSAT] },
+	{ .nr = __NR_truncate, .nr_compat = COMPAT_TRUNCATE_NR,
+	  .name = "errno/truncate", .sym = "__arm64_sys_truncate",
+	  .wrapper = errno_wrap_truncate,
+	  .wrapper_compat = errno_wrap_compat_truncate,
+	  .orig_slot = &errno_orig[ES_TRUNCATE],
+	  .orig_slot_compat = &errno_orig_compat[ES_TRUNCATE] },
+	{ .nr = __NR_renameat, .nr_compat = COMPAT_RENAMEAT_NR,
+	  .name = "errno/renameat", .sym = "__arm64_sys_renameat",
+	  .wrapper = errno_wrap_renameat,
+	  .wrapper_compat = errno_wrap_compat_renameat,
+	  .orig_slot = &errno_orig[ES_RENAMEAT],
+	  .orig_slot_compat = &errno_orig_compat[ES_RENAMEAT] },
+};
+
+static struct susfs_hook errno_reg[ARRAY_SIZE(errno_hooks)];
+
 static struct susfs_fp_hook create_hooks[] = {
 	{ .nr = __NR_mkdirat, .nr_compat = COMPAT_MKDIRAT_NR,
 	  .name = "create/mkdirat", .sym = "__arm64_sys_mkdirat",
@@ -370,6 +577,33 @@ int susfs_create_gate_init(void)
 		pr_warn("create_gate: %d of %u create entries installed (the log above names the rest)\n",
 			installed, (unsigned int)ARRAY_SIZE(create_hooks));
 
+	/* The errno entries do not carry a create rule: they only translate the
+	 * -ENOTDIR a hidden non-directory leaves on its trailing slash/path walk
+	 * into the -ENOENT a missing name answers.  Install them alongside the
+	 * create family so the listed syscalls stay covered even on a kernel
+	 * where the common entry was inlined into the syscall. */
+	{
+		int errno_installed = 0;
+
+		for (i = 0; i < (int)ARRAY_SIZE(errno_hooks); i++) {
+			struct susfs_fp_hook *h = &errno_hooks[i];
+
+			errno_reg[i].owner = "create_gate";
+			errno_reg[i].name = h->name;
+			errno_reg[i].target = SUSFS_HOOK_TARGET_FP;
+			errno_reg[i].fp = h;
+			rc = susfs_hook_register(&errno_reg[i]);
+			if (rc < 0) {
+				pr_warn("create_gate: %s not installed (%d) - that syscall keeps the kernel's ENOTDIR\n",
+					h->name, rc);
+				continue;
+			}
+			errno_installed++;
+		}
+		SUSFS_LOGI("create_gate: %d of %u errno entries armed for hidden non-directories\n",
+			   errno_installed, (unsigned int)ARRAY_SIZE(errno_hooks));
+	}
+
 	SUSFS_LOGI("create_gate armed: %d of %u create entries answer EACCES for hidden names\n",
 		   installed, (unsigned int)ARRAY_SIZE(create_hooks));
 	return 0;
@@ -384,6 +618,12 @@ void susfs_create_gate_exit(void)
 		if (create_reg[i].backend == SUSFS_HOOK_BACKEND_NONE)
 			continue;
 		susfs_hook_unregister(&create_reg[i]);
+		armed++;
+	}
+	for (i = 0; i < (int)ARRAY_SIZE(errno_hooks); i++) {
+		if (errno_reg[i].backend == SUSFS_HOOK_BACKEND_NONE)
+			continue;
+		susfs_hook_unregister(&errno_reg[i]);
 		armed++;
 	}
 	if (armed)

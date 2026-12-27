@@ -38,6 +38,7 @@
 #include <linux/spinlock.h>
 #include <linux/namei.h>
 #include <linux/fs.h>
+#include <linux/sched.h>
 #include <linux/magic.h>
 #include <linux/mount.h>
 #include <linux/file.h>
@@ -1481,6 +1482,10 @@ static bool sus_path_path_hidden(const struct path *path)
 static struct task_struct *enotdir_bypass_tasks[ENOTDIR_BYPASS_SLOTS];
 static struct file *(*sp_fget_raw_fn)(unsigned int fd);
 static char *(*sp_d_path_fn)(const struct path *path, char *buf, int buflen);
+static atomic_t sp_absent_seq = ATOMIC_INIT(0);
+static struct dentry *(*sp_lookup_one_len_unlocked_fn)(const char *name,
+						      struct dentry *base,
+						      int len);
 
 static __nocfi noinline struct file *sp_fget_raw(unsigned int fd)
 {
@@ -1491,6 +1496,13 @@ static __nocfi noinline char *sp_d_path(const struct path *path, char *buf,
                                         int buflen)
 {
     return sp_d_path_fn ? sp_d_path_fn(path, buf, buflen) : ERR_PTR(-EOPNOTSUPP);
+}
+
+static __nocfi noinline struct dentry *
+sp_lookup_one_len_unlocked(const char *name, struct dentry *base, int len)
+{
+    return sp_lookup_one_len_unlocked_fn ?
+	   sp_lookup_one_len_unlocked_fn(name, base, len) : ERR_PTR(-EOPNOTSUPP);
 }
 
 bool sus_path_lookup_bypassed(void)
@@ -1780,15 +1792,47 @@ long sus_path_open_err(int dfd, const char *name, bool has_creat, long orig_err)
         res = -ENOENT;
     } else {
         struct inode *parent_inode = d_inode(parent.dentry);
+        bool parent_ro = __mnt_is_readonly(parent.mnt) ||
+                         (parent_inode && sb_rdonly(parent_inode->i_sb));
+        bool fs_lookup_err = false;
+        int lookup_err = 0;
+        int perm = 0;
 
-        if (__mnt_is_readonly(parent.mnt) ||
-            (parent_inode && sb_rdonly(parent_inode->i_sb))) {
-            res = -EROFS;
-        } else {
-            int perm = sus_path_parent_write_perm(parent_inode);
+        if (!parent_ro)
+            perm = sus_path_parent_write_perm(parent_inode);
 
-            res = perm ? perm : -EACCES;
+        /* A missing sibling's open(O_CREAT) returns the filesystem lookup
+         * error before any create permission is considered (procfs,
+         * securityfs and selinuxfs answer ENOENT for a missing name even
+         * when the parent cannot be written).  Ask the parent's own lookup
+         * with an absent name only on the two paths where that choice is
+         * observable; a writable+creatable parent keeps the hidden answer. */
+        if ((parent_ro || perm) && parent_inode && parent_inode->i_op &&
+            parent_inode->i_op->lookup && sp_lookup_one_len_unlocked_fn) {
+            char absent_name[48];
+            int nlen = scnprintf(absent_name, sizeof(absent_name),
+                                 ".susfs_absent_%d_%d", current->pid,
+                                 atomic_inc_return(&sp_absent_seq));
+            struct dentry *absent;
+
+            if (nlen > 0 && nlen < (int)sizeof(absent_name)) {
+                absent = sp_lookup_one_len_unlocked(absent_name, parent.dentry,
+                                                    nlen);
+                if (IS_ERR(absent)) {
+                    fs_lookup_err = true;
+                    lookup_err = PTR_ERR(absent);
+                } else {
+                    dput(absent);
+                }
+            }
         }
+        if (!fs_lookup_err && parent_inode &&
+            parent_inode->i_sb->s_magic == PROC_SUPER_MAGIC) {
+            fs_lookup_err = true;
+            lookup_err = -ENOENT;
+        }
+        res = sus_path_open_creat_errno(fs_lookup_err, lookup_err, parent_ro,
+                                        perm);
     }
     path_put(&parent);
 
@@ -3151,6 +3195,10 @@ SUS_PATH_REG(readlink_hook, "inode_readlink");
 static bool sus_path_open_hooked;
 static bool sus_path_lookup_file_hooked;
 static bool sus_path_openat_hooked;
+static bool sus_path_user_path_empty_hooked;
+static bool sus_path_user_path_hooked;
+static bool sus_path_parentat_hooked;
+static bool sus_path_parentat7_hooked;
 /* The inline faces now walk the resolved dentry chain (sus_path_path_hidden),
  * so they cover every component like fs/namei.c does, and stay the fast path
  * by default.  The LSM faces remain for the DAC-denied cases. */
@@ -3251,6 +3299,34 @@ static struct susfs_hook sus_path_openat_vfs = {
 	.pre = sus_path_lookup_pre,
 };
 
+/* Return-hook consumers that only translate -ENOTDIR to -ENOENT for the
+ * common path entry points; the decision lives in susfs_hooks.c and asks
+ * sus_path_enotdir_hidden*().  They carry no pre() because they do not decide
+ * hidden/visible, only the errno parity of a failed lookup. */
+static struct susfs_hook sus_path_user_path_empty_hook = {
+	.owner = "sus_path",
+	.name = "fs:user_path_at_empty",
+	.target = SUSFS_HOOK_TARGET_USER_PATH_AT_EMPTY,
+};
+
+static struct susfs_hook sus_path_user_path_hook = {
+	.owner = "sus_path",
+	.name = "fs:user_path_at",
+	.target = SUSFS_HOOK_TARGET_USER_PATH_AT,
+};
+
+static struct susfs_hook sus_path_parentat_hook = {
+	.owner = "sus_path",
+	.name = "fs:filename_parentat",
+	.target = SUSFS_HOOK_TARGET_FILENAME_PARENTAT,
+};
+
+static struct susfs_hook sus_path_parentat7_hook = {
+	.owner = "sus_path",
+	.name = "fs:__filename_parentat",
+	.target = SUSFS_HOOK_TARGET_FILENAME_PARENTAT_7,
+};
+
 /* Whether the path-based layer actually hides: the first inline face that
  * installed, or the LSM pair when no inline is available. */
 bool sus_path_lsm_active(void)
@@ -3268,6 +3344,8 @@ int sus_path_init(void)
     WRITE_ONCE(sus_path_lifetime_watch, false);
     sp_fget_raw_fn = (void *)find_kernel_symbol_exact("fget_raw");
     sp_d_path_fn = (void *)find_kernel_symbol_exact("d_path");
+    sp_lookup_one_len_unlocked_fn =
+        (void *)find_kernel_symbol_exact("lookup_one_len_unlocked");
     rc = susfs_sb_watch_init(sus_path_sb_release);
     if (rc == -EOPNOTSUPP || rc == -ENOSYS) {
         pr_warn("sus_path: fsnotify lifetime cleanup unavailable (%d); using legacy inode holds\n",
@@ -3338,6 +3416,30 @@ int sus_path_init(void)
             if (sus_path_open_hooked)
                 SUSFS_LOGI("sus_path: vfs_open answered at the VFS layer (inline)\n");
         }
+
+        sus_path_user_path_empty_hooked =
+            !susfs_hook_register_assign(&sus_path_user_path_empty_hook,
+                                        SUSFS_HOOK_BACKEND_INLINE);
+        if (sus_path_user_path_empty_hooked)
+            SUSFS_LOGI("sus_path: user_path_at_empty errno face armed (inline)\n");
+
+        sus_path_user_path_hooked =
+            !susfs_hook_register_assign(&sus_path_user_path_hook,
+                                        SUSFS_HOOK_BACKEND_INLINE);
+        if (sus_path_user_path_hooked)
+            SUSFS_LOGI("sus_path: user_path_at errno face armed (inline)\n");
+
+        sus_path_parentat_hooked =
+            !susfs_hook_register_assign(&sus_path_parentat_hook,
+                                        SUSFS_HOOK_BACKEND_INLINE);
+        if (sus_path_parentat_hooked)
+            SUSFS_LOGI("sus_path: filename_parentat errno face armed (inline)\n");
+
+        sus_path_parentat7_hooked =
+            !susfs_hook_register_assign(&sus_path_parentat7_hook,
+                                        SUSFS_HOOK_BACKEND_INLINE);
+        if (sus_path_parentat7_hooked)
+            SUSFS_LOGI("sus_path: __filename_parentat errno face armed (inline)\n");
     }
     if (!sus_path_lookup_file_hooked && !sus_path_lookup_hooked &&
         !sus_path_openat_hooked && !sus_path_open_hooked) {
@@ -3503,6 +3605,22 @@ void sus_path_exit(void)
     if (sus_path_open_hooked) {
         susfs_hook_unregister(&sus_path_open_vfs);
         sus_path_open_hooked = false;
+    }
+    if (sus_path_user_path_empty_hooked) {
+        susfs_hook_unregister(&sus_path_user_path_empty_hook);
+        sus_path_user_path_empty_hooked = false;
+    }
+    if (sus_path_user_path_hooked) {
+        susfs_hook_unregister(&sus_path_user_path_hook);
+        sus_path_user_path_hooked = false;
+    }
+    if (sus_path_parentat_hooked) {
+        susfs_hook_unregister(&sus_path_parentat_hook);
+        sus_path_parentat_hooked = false;
+    }
+    if (sus_path_parentat7_hooked) {
+        susfs_hook_unregister(&sus_path_parentat7_hook);
+        sus_path_parentat7_hooked = false;
     }
     if (sus_path_perm_hook.entry)
         susfs_hook_unregister(&sus_path_reg_perm_hook);

@@ -82,6 +82,15 @@ int main(void)
 	v.control_visible = true;
 	assert(sus_path_decide_core(&v) == SUS_PATH_PASS);
 
+	/* open(..., O_CREAT) on a hidden name must match the missing-path error:
+	 * lookup errors first, then read-only, then parent permission, and only
+	 * a writable+creatable parent falls back to the hidden absence answer. */
+	assert(sus_path_open_creat_errno(true, -ENOENT, false, -EACCES) == -ENOENT);
+	assert(sus_path_open_creat_errno(true, -EACCES, true, 0) == -EACCES);
+	assert(sus_path_open_creat_errno(false, 0, true, -EACCES) == -EROFS);
+	assert(sus_path_open_creat_errno(false, 0, false, -EACCES) == -EACCES);
+	assert(sus_path_open_creat_errno(false, 0, false, 0) == -ENOENT);
+
 	puts("sus_path_view: ok");
 	return 0;
 }
