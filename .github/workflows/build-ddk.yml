@@ -798,6 +798,21 @@ jobs:
           path: /tmp/uname_contract_test
           if-no-files-found: error
 
+      - name: Build static freestanding loader (QEMU deadlock repro)
+        run: |
+          clang --target=aarch64-linux-gnu -O2 -nostdlib -static-pie \
+                -fno-stack-protector -fno-builtin -fuse-ld=lld -Wl,-e,_start \
+                -o /tmp/susfs_insmod_static tools/susfs_insmod.c tools/insmod_start.c
+          file /tmp/susfs_insmod_static
+          readelf -l /tmp/susfs_insmod_static | grep INTERP || true
+
+      - name: Upload static freestanding loader
+        uses: actions/upload-artifact@v6
+        with:
+          name: susfs_insmod_static
+          path: /tmp/susfs_insmod_static
+          if-no-files-found: error
+
       # Micro-benchmark for the syscall layers (same freestanding shape as the client above), used to answer
       # "what does the hook cost per call".
       - name: Build syscall micro-benchmark
