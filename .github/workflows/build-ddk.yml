@@ -836,6 +836,20 @@ jobs:
           path: /tmp/susfs_watchdog_hit
           if-no-files-found: error
 
+      - name: Build tracefs mount helper
+        run: |
+          clang --target=aarch64-linux-gnu -O2 -nostdlib -static-pie \
+                -fno-stack-protector -fno-builtin -fuse-ld=lld -Wl,-e,_start \
+                -o /tmp/susfs_tracefs_mount tools/susfs_tracefs_mount.c
+          file /tmp/susfs_tracefs_mount
+
+      - name: Upload tracefs mount helper
+        uses: actions/upload-artifact@v6
+        with:
+          name: susfs_tracefs_mount
+          path: /tmp/susfs_tracefs_mount
+          if-no-files-found: error
+
       # Resolves this process's own /proc/self/map_files entries N times, as the uid it is started
       # with.  The map_files layer answers -ENOENT whether or not the reference the callee took is
       # handed over, so the leak is only visible afterwards: an unmount of the mapping's filesystem
