@@ -198,8 +198,8 @@ static int wd_cpu_helper_fn(void *data)
 			}
 			cpumask_clear(&wd_downed_mask);
 		}
-		complete(&wd_cpu_done);
 		atomic_set(&wd_cpu_busy, 0);
+		complete(&wd_cpu_done);
 	}
 	return 0;
 }
@@ -250,8 +250,8 @@ static int wd_unload_helper_fn(void *data)
 						    UMH_WAIT_PROC);
 		if (!wd_unload_ret && find_module(watchdog_target))
 			wd_unload_ret = -EBUSY;
-		complete(&wd_unload_done);
 		atomic_set(&wd_unload_busy, 0);
+		complete(&wd_unload_done);
 	}
 	return 0;
 }
