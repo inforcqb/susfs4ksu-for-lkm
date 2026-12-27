@@ -994,6 +994,9 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        # The version needs the tags and the whole history to count; a shallow clone has neither.
+        with:
+          fetch-depth: 0
 
       # A matrix artifact is named susfs_guard_lkm.ko-<variant> and holds a file called
       # susfs_guard_lkm.ko; the packer keys every KMI off the per-KMI name, so the directory name
@@ -1043,25 +1046,31 @@ jobs:
           pathlib.Path("ddk-images.json").write_text(json.dumps(images, indent=2) + "\n")
           EOF
 
-      # The tag carries the ref and the commit because this is a build, not a release: the ZIP
-      # from a PR run says so in its own name and in module.prop.  The ref's slashes are folded
-      # to dashes FIRST: a branch called pr/someone would otherwise turn the output path into
-      # dist/susfs_guard_lkm-module-pr/someone-<sha>-arm64.zip - a directory - and the upload
-      # below would report "no files were found" against dist/*.zip.
+      # The version is the newest release tag, the total commit count and the short commit
+      # (v2.4.0-r9-1094-692f8d2); see tools/version.sh.  "ver" is reduced to filename-safe
+      # characters, so the output path is always a file, never a directory; "tag" is the git tag
+      # as it is, for provenance.json.
+      - name: Derive the version
+        id: ver
+        run: sh tools/version.sh >> "$GITHUB_OUTPUT"
       - name: Pack the module
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.ver }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
         run: |
           set -euo pipefail
-          tag="$(echo "$GITHUB_REF_NAME" | tr '/' '-')-$(git rev-parse --short HEAD)"
           python tools/pack_module.py --ko-dir ko --insmod bin/susfs_insmod \
-            --tag "$tag" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --tag "$TAG" --version-name "$VERSION_NAME" \
+            --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --ddk-images ddk-images.json \
-            --out "dist/susfs_guard_lkm-module-$tag-arm64.zip"
+            --out "dist/susfs_guard_lkm-module-$VER-arm64.zip"
           ls -l dist
 
       # A workflow artifact is always re-zipped when it is downloaded, so uploading the packed ZIP
-      # hands people a ZIP inside a ZIP: the outer susfs_guard_lkm-module-arm64.zip is the wrapper
+      # hands people a ZIP inside a ZIP: the outer susfs_guard_lkm-module-<ver>-arm64.zip is the wrapper
       # GitHub puts around every artifact, and the module is the inner file.  Unpack the ZIP and
-      # upload its contents, so the downloaded susfs_guard_lkm-module-arm64.zip IS the flashable
+      # upload its contents, so the downloaded susfs_guard_lkm-module-<ver>-arm64.zip IS the flashable
       # module, with module.prop at the root.  Provenance still travels inside it, in module.prop
       # and provenance.json.  upload-artifact normalises file modes (directories 0755, files 0644);
       # customize.sh re-applies the loader's and the scripts' 0755 on install, so the unpacked
@@ -1088,6 +1097,6 @@ jobs:
       - name: Upload the flashable module
         uses: actions/upload-artifact@v6
         with:
-          name: susfs_guard_lkm-module-arm64
+          name: susfs_guard_lkm-module-${{ steps.ver.outputs.ver }}-arm64
           path: dist/module
           if-no-files-found: error
