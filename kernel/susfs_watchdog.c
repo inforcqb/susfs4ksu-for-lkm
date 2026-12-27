@@ -16,6 +16,7 @@
 #include <linux/init.h>
 #include <linux/kthread.h>
 #include <linux/sched.h>
+#include <linux/sched/types.h>
 #include <linux/sched/rt.h>
 #include <linux/cpu.h>
 #include <linux/cpumask.h>
@@ -37,6 +38,11 @@
 
 #define WD_NODE_NAME "susfs_strict_watchdog_hit"
 #define WD_VERSION "strict-watchdog-v1"
+
+/* cpu_down/cpu_up are internal CPU-hotplug entry points in the GKI trees;
+ * they are present in kallsyms and filled by the loader. */
+extern int cpu_down(unsigned int cpu);
+extern int cpu_up(unsigned int cpu);
 
 static int watchdog_cpu = -1;
 module_param(watchdog_cpu, int, 0644);
