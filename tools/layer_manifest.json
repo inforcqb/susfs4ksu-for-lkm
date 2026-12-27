@@ -940,6 +940,13 @@
       "phase": 14,
       "budget": 0
     },
+    "kernel/susfs_selinux_view.h": {
+      "layer": "L",
+      "phase": 14,
+      "budget": 0,
+      "allowed_includes": [],
+      "allowed_symbols": []
+    },
     "kernel/susfs_selinux_hide.c": {
       "layer": "F",
       "phase": 14,
@@ -1038,6 +1045,7 @@
       "susfs_avc_data.h",
       "susfs_avc_policy.h",
       "susfs_avc_view.h",
+      "susfs_selinux_view.h",
       "susfs_uname_view.h",
       "susfs_uname_policy.h",
       "susfs_uname_data.h",

@@ -8,7 +8,7 @@
  * the SID synchronously before returning; with 0 it wakes the worker), and
  * security_sid_to_context() suppresses canonical strings for hidden SIDs.
  * The worker periodically reverse-looks-up new sidtab entries, matches the
- * base context (ignoring MLS categories), and appends matched SIDs.  The
+ * type name (ignoring MLS categories/range), and appends matched SIDs.  The
  * legacy LSM setxattr/post_setxattr/setprocattr replacements are retired.
  */
 
@@ -164,8 +164,8 @@ static void susfs_selinux_sid_neg_cache_clear(void)
 	atomic_set(&susfs_selinux_sid_neg_next, 0);
 }
 
-/* Classify one SID synchronously.  Returns 1 when it matched the hidden base
- * context (and was added to the table), 0 when it is a normal context, and a
+/* Classify one SID synchronously.  Returns 1 when it matched a hidden type
+ * (and was added to the table), 0 when it is a normal context, and a
  * negative errno when the primitive is not ready or conversion failed.  This
  * runs in the parser ret hook, so it must not sleep: security_sid_to_context()
  * uses GFP_ATOMIC and RCU internally. */
@@ -181,7 +181,7 @@ static int susfs_selinux_sid_register_one(u32 sid)
 	rc = susfs_selinux_sid_to_context(sid, &ctx, &len);
 	if (rc)
 		return rc;
-	hidden = ctx && susfs_selinux_context_base_hidden(ctx);
+	hidden = ctx && susfs_selinux_context_type_hidden(ctx, (u32)strlen(ctx));
 	if (hidden) {
 		if (!susfs_selinux_sid_is_hidden(sid)) {
 			susfs_selinux_sid_add(sid);
@@ -341,7 +341,8 @@ susfs_selinux_sid2ctx_decide(unsigned long *saved)
 	known = susfs_selinux_sid_is_hidden(sid);
 	if (!known) {
 		if (!ctxp || !*ctxp ||
-		    !susfs_selinux_context_base_hidden(*ctxp))
+		    !susfs_selinux_context_type_hidden(*ctxp,
+						       (u32)strlen(*ctxp)))
 			return ret;
 		susfs_selinux_sid_add(sid);
 		known = true;

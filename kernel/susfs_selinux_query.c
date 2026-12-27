@@ -2,17 +2,18 @@
 /*
  * susfs_selinux_query.c - the query half of selinux_hide (SUSFS 2.4.0).
  *
- * The three LSM slots selinux_hide replaces only answer "may I set this label".
- * The matching question - "does u:r:su:s0 exist, and what may it do" - is
- * answered by selinuxfs, and on a KernelSU device the su/ksu types really are
- * in the policy, so /sys/fs/selinux/context and /access hand a detector the
- * answer for free.  Upstream closes that inside security/selinux with a fake
- * policydb (susfs_security_context_to_sid + susfs_security_compute_av_user) and
- * a fake status page.
+ * The matching question - "does u:r:ksu:s0 exist, and what may it do" - is
+ * answered by selinuxfs, and on a KernelSU device the injected ksu types
+ * really are in the policy, so /sys/fs/selinux/context and /access hand a
+ * detector the answer for free.  Upstream closes that inside security/selinux
+ * with a fake policydb (susfs_security_context_to_sid +
+ * susfs_security_compute_av_user) and a fake status page.
  *
  * A module cannot build a fake policydb, and the running KernelSU here exports
  * no susfs_* helpers, so this layer answers the same questions from the real
- * policy with one rule: a su/ksu/ksud/magisk/zygisk/susfs type does not exist.
+ * policy with one rule: a ksu/ksud/magisk/zygisk/susfs type (or its _file
+ * companion) does not exist.  Platform types such as su are left to the
+ * original node, because they are part of the base policy.
  *
  *   SEL_CONTEXT  (write_op[5])  CHECK_CONTEXT first, exactly like
  *                               sel_write_context, then a hidden type answers
@@ -55,6 +56,7 @@
 #include "susfs_selinux_ctx.h"
 #include "susfs_selinux_hide.h"
 #include "susfs_selinux_query.h"
+#include "susfs_selinux_view.h"
 #include "susfs_core.h"
 #include "susfs_log.h"
 
@@ -102,14 +104,10 @@ static bool susfs_q_maint_work_inited;
 static bool susfs_q_maint_stopping;
 static unsigned int susfs_q_maint_true_streak;
 
-/* The registration input.  Each name is tried as a domain and as an object
- * type, with and without the _file suffix, so a manager that injects
+/* The registration input.  Each hidden type is tried as a domain and as an
+ * object type, with and without the _file suffix, so a manager that injects
  * u:object_r:ksu_file:s0 is covered without naming it here.  Only the ones the
  * policy really defines resolve; the rest are skipped. */
-static const char *const susfs_sus_type_names[] = {
-	"su", "ksu", "ksud", "magisk", "zygisk", "susfs",
-};
-
 static const char *const susfs_sus_fmts[] = {
 	"u:r:%s:s0", "u:object_r:%s:s0",
 	"u:r:%s_file:s0", "u:object_r:%s_file:s0",
@@ -165,26 +163,9 @@ void susfs_selinux_sid_add(u32 sid)
 		susfs_sus_tab_add(sid);
 }
 
-bool susfs_selinux_context_base_hidden(const char *ctx)
+bool susfs_selinux_context_type_hidden(const char *ctx, u32 len)
 {
-	size_t i, j;
-
-	if (!ctx)
-		return false;
-	for (i = 0; i < ARRAY_SIZE(susfs_sus_type_names); i++) {
-		for (j = 0; j < ARRAY_SIZE(susfs_sus_fmts); j++) {
-			char base[64];
-			size_t blen;
-
-			snprintf(base, sizeof(base), susfs_sus_fmts[j],
-				 susfs_sus_type_names[i]);
-			blen = strlen(base);
-			if (!strncmp(ctx, base, blen) &&
-			    (!ctx[blen] || ctx[blen] == ':'))
-				return true;
-		}
-	}
-	return false;
+	return susfs_selinux_view_context_hidden(ctx, len);
 }
 
 static void susfs_sus_tab_try(const char *ctx)
@@ -206,10 +187,10 @@ void susfs_selinux_sus_type_register(void)
 	char ctx[64];
 	size_t i, j;
 
-	for (i = 0; i < ARRAY_SIZE(susfs_sus_type_names); i++) {
+	for (i = 0; i < ARRAY_SIZE(susfs_selinux_hidden_type_names); i++) {
 		for (j = 0; j < ARRAY_SIZE(susfs_sus_fmts); j++) {
 			snprintf(ctx, sizeof(ctx), susfs_sus_fmts[j],
-				 susfs_sus_type_names[i]);
+				 susfs_selinux_hidden_type_names[i]);
 			susfs_sus_tab_try(ctx);
 		}
 	}
@@ -217,17 +198,11 @@ void susfs_selinux_sus_type_register(void)
 		   READ_ONCE(susfs_sus_tab_count));
 }
 
-/* Does the table cover this context?  Anything it cannot resolve is left to
- * the original node, which rejects it exactly as it always did. */
+/* Match by the context's type component, not by a SID table entry, so every
+ * MLS category/range of a hidden type gets the same answer immediately. */
 static bool susfs_context_hidden(const char *ctx, size_t len)
 {
-	u32 sid = 0;
-
-	if (!ctx || !len)
-		return false;
-	if (susfs_security_context_sid(ctx, len, &sid))
-		return false;
-	return susfs_is_sus_type_rcu(sid);
+	return susfs_selinux_view_context_hidden(ctx, len);
 }
 
 /* u32, not bool: xchg() has no 1-byte form on arm64. */

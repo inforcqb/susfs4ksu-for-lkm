@@ -13,15 +13,16 @@
  * symbols, so a missing one narrows the layer instead of disabling it. */
 int susfs_selinux_query_init(void);
 /* Resolve the contexts a manager is expected to have injected into the hidden
- * table (sid + type value).  Runs in process context; safe to call twice. */
+ * table (sid).  Runs in process context; safe to call twice. */
 void susfs_selinux_sus_type_register(void);
 void susfs_selinux_query_exit(void);
 
-/* Shared SID table for the selinux_hide parser ret hook and the query half. */
+/* Shared SID table for the parser ret hook (the query half still triggers the
+ * one-time registration, which no longer includes platform types such as su). */
 bool susfs_selinux_sid_is_hidden(u32 sid);
 void susfs_selinux_sid_add(u32 sid);
-/* Match the canonical base of a context string while ignoring an MLS category
- * suffix (u:r:su:s0:c512,c768 matches u:r:su:s0). */
-bool susfs_selinux_context_base_hidden(const char *ctx);
+/* True when the context's type is one of the hidden manager types (the _file
+ * companion included).  MLS categories/range do not change the answer. */
+bool susfs_selinux_context_type_hidden(const char *ctx, u32 len);
 
 #endif /* __SUSFS_SELINUX_QUERY_H */
