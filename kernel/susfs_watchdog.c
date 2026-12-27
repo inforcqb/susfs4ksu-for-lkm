@@ -141,15 +141,14 @@ static int wd_cpu_helper_fn(void *data)
 			for_each_online_cpu(cpu) {
 				int rc;
 
-				if (cpu == wd_cpu)
+				if (cpu == wd_cpu || cpu == 0)
 					continue;
 				rc = cpu_down((unsigned int)cpu);
 				if (rc) {
 					/* CPU0 is normally not offlinable: expected, not fatal. */
-					pr_warn("susfs_watchdog: cpu_down(%d) = %d%s\n",
-						cpu, rc, cpu == 0 ? " (CPU0 expected)" : "");
-					if (cpu != 0)
-						atomic_set(&wd_cpu_fail, 1);
+					pr_warn("susfs_watchdog: cpu_down(%d) = %d\n",
+						cpu, rc);
+					atomic_set(&wd_cpu_fail, 1);
 				} else {
 					cpumask_set_cpu(cpu, &wd_downed_mask);
 				}
@@ -388,9 +387,15 @@ static int __init susfs_watchdog_init(void)
 	}
 	wd_filp = filp_open(watchdog_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
 	if (IS_ERR(wd_filp)) {
-		pr_warn("susfs_watchdog: cannot open %s (%ld), will fail recovery\n",
+		pr_warn("susfs_watchdog: cannot open %s (%ld), trying /tmp fallback\n",
 			watchdog_log_path, PTR_ERR(wd_filp));
-		wd_filp = NULL;
+		wd_filp = filp_open("/tmp/susfs_strict_watchdog.log",
+				    O_WRONLY | O_CREAT | O_APPEND, 0644);
+		if (IS_ERR(wd_filp)) {
+			pr_warn("susfs_watchdog: fallback log open failed (%ld)\n",
+				PTR_ERR(wd_filp));
+			wd_filp = NULL;
+		}
 	}
 
 	wd_cpu_task = kthread_run(wd_cpu_helper_fn, NULL, "susfs_wd_cpu");
