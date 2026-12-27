@@ -171,8 +171,6 @@ static void wd_capture_regs(void)
 		struct wd_reg_capture *c = &wd_caps[cpu];
 		unsigned long deadline;
 
-		if (cpu == wd_cpu)
-			continue;
 		memset(c, 0, sizeof(*c));
 		c->csd.func = wd_capture_ipi;
 		c->csd.info = c;
@@ -187,11 +185,7 @@ static void wd_capture_regs(void)
 		if (!smp_load_acquire(&c->ready))
 			pr_emerg("susfs_watchdog: regs cpu%d no IPI response\n", cpu);
 	}
-	pr_emerg("susfs_watchdog: regs cpu%d watchdog thread (live context not captured)\n",
-		 wd_cpu);
 	for_each_online_cpu(cpu) {
-		if (cpu == wd_cpu)
-			continue;
 		if (READ_ONCE(wd_caps[cpu].valid))
 			wd_print_regs(cpu, &wd_caps[cpu].regs);
 		else
