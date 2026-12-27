@@ -8,11 +8,16 @@ body:
       value: |
         ### 必填信息 / Required fields
 
-        提交 Bug 报告时必须填写以下 6 项，缺任何一项都会被要求补充或直接关闭：
+        提交 Bug 报告时必须填写以下 6 项，并确认使用的是最新模块版本，缺任何一项都会被要求补充或直接关闭：
 
         **设备型号 · 内核版本 · 系统版本 · 模块版本 · 系统崩溃日志 · 出现 Bug 时的 boot 分区**
 
         The following 6 items are **mandatory**: device model, kernel version, system version, module version, system crash log, and the boot partition in use when the bug appears.
+
+        ### 只接受最新模块版本的问题 / Latest module version only
+
+        先在 [Releases](https://github.com/inforcqb/susfs4ksu-for-lkm/releases) 页确认最新模块版本并升级；旧版本上复现的问题请先升级后再提交，否则会被关闭。
+        Only issues on the **latest module version** are accepted — check the [Releases](https://github.com/inforcqb/susfs4ksu-for-lkm/releases) page and upgrade first. Issues reproduced on older versions will be closed.
 
         ### 提交前请先自查 / Before submitting
 
@@ -20,6 +25,14 @@ body:
         - 请先搜索 [已有 issue](https://github.com/inforcqb/susfs4ksu-for-lkm/issues?q=is%3Aissue)，并阅读 [PROC_INTERFACES.md](https://github.com/inforcqb/susfs4ksu-for-lkm/blob/main/PROC_INTERFACES.md)。
 
         This module is built **per KMI variant** and variants are **not interchangeable** — confirm the `.ko` / zip matches your device kernel. Please search existing issues and read `PROC_INTERFACES.md` first.
+  - type: checkboxes
+    id: latest_version
+    attributes:
+      label: "最新版本确认 / Latest version check"
+      description: "只接受最新模块版本的问题 / only the latest module version is accepted"
+      options:
+        - label: "我使用的是最新模块版本（Releases 页最上面的版本，不是旧版本）/ I am on the latest module version (top of the Releases page, not an older one)"
+          required: true
   - type: input
     id: device
     attributes:
@@ -48,7 +61,7 @@ body:
     id: module_version
     attributes:
       label: "模块版本 / Module version"
-      description: "release tag、commit 或 .ko / zip 文件名 / release tag, commit, or the .ko / zip filename"
+      description: "release tag、commit 或 .ko / zip 文件名；请填最新版本（见 Releases 页）/ release tag, commit, or the .ko / zip filename; use the latest version from the Releases page"
       placeholder: "例如 / e.g. v0.9.0，susfs_guard_lkm-module-xxx-arm64.zip"
     validations:
       required: true

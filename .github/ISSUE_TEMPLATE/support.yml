@@ -14,11 +14,16 @@ body:
 
         如果是“加载失败 / 崩溃 / 接口行为异常”，请改用 **Bug 报告** 模板；这里适合“怎么用”的问题。
         If this is a crash, load failure, or abnormal interface behavior, please use the **Bug report** form instead — this form is for "how do I use it" questions.
+
+        只接受最新模块版本的使用问题：请先在 [Releases](https://github.com/inforcqb/susfs4ksu-for-lkm/releases) 页升级到最新版本再提问，旧版本的问题会被关闭。
+        Only questions about the latest module version are accepted — upgrade via the [Releases](https://github.com/inforcqb/susfs4ksu-for-lkm/releases) page first; older versions will be closed.
   - type: checkboxes
     id: preflight
     attributes:
       label: "提交前检查 / Preflight"
       options:
+        - label: "我使用的是最新模块版本（Releases 页最上面的版本）/ I am on the latest module version (top of the Releases page)"
+          required: true
         - label: "我已阅读 README 与 PROC_INTERFACES.md / I have read README and PROC_INTERFACES.md"
           required: true
         - label: "我已搜索过现有 issue 与讨论 / I searched existing issues and discussions"
