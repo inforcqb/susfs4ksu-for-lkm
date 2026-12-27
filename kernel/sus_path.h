@@ -48,6 +48,10 @@ bool sus_path_no_extra(void);
  * when only those exist. */
 bool sus_path_user_rules_present(void);
 
+/* Whether any unresolved path rule is live.  Only a pending rule can match an absent
+ * create target by path string; a resolved rule is matched by inode on the error answer. */
+bool sus_path_pending_rules_present(void);
+
 /* Per-task reentrancy guard active while sus_path_enotdir_hidden() performs its own
  * internal kern_path() probe, so lookup hooks neither recurse nor hide the probe result. */
 bool sus_path_lookup_bypassed(void);

@@ -1390,6 +1390,14 @@ bool sus_path_user_rules_present(void)
            atomic_read(&sus_path_n_pending) > 0;
 }
 
+/* Only a pending rule can match an absent create target (sus_path_rule_match() matches
+ * unresolved entries by path string); a resolved rule is matched by inode after the
+ * kernel's create lookup fails. */
+bool sus_path_pending_rules_present(void)
+{
+    return atomic_read(&sus_path_n_pending) > 0;
+}
+
 static int sus_path_inode_getattr(const struct path *path)
 {
     struct inode *inode;

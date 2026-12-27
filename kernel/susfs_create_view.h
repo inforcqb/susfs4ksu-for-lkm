@@ -168,24 +168,24 @@ susfs_create_decide_core(const struct susfs_create_view *v)
 	return d;
 }
 
-/* The create family's cheap gates.  An operator-supplied rule needs the pre-read lookup
- * (its answer depends on the resolved inode); the module's own self-protect rules for
- * /proc nodes must not turn every create into a path lookup.  So the pre-read runs only
- * while ordinary rules are live, and an existing-name answer is re-resolved once after
- * the kernel entry returned EEXIST so a hidden procfs node still answers ENOENT. */
-static inline bool susfs_create_pre_needed(uid_t uid, bool user_rules_present)
+/* The create family's cheap gates.  Only a pending rule can match an absent target (by
+ * path string); every resolved rule and every self-protect entry names an existing inode,
+ * which the kernel entry answers with an error (EEXIST, or EXDEV/EPERM for linkat's old
+ * path).  So the pre-read runs only while pending rules are live, and that error answer is
+ * re-resolved once so hidden names keep their hidden errno. */
+static inline bool susfs_create_pre_needed(uid_t uid, bool pending_rules_present)
 {
-	return uid >= SUSFS_CREATE_APP_UID_MIN && user_rules_present;
+	return uid >= SUSFS_CREATE_APP_UID_MIN && pending_rules_present;
 }
 
 static inline bool susfs_create_post_eexist_needed(uid_t uid,
-						   bool user_rules_present,
+						   bool pending_rules_present,
 						   bool any_rules_present, long ret)
 {
-	/* With ordinary rules live the pre-read already decided this create; only a
-	 * self-protect-only table needs the post answer. */
+	/* With pending rules live the pre-read already decided this create; only the
+	 * answer path needs the post resolution. */
 	return ret == -EEXIST && uid >= SUSFS_CREATE_APP_UID_MIN &&
-	       !user_rules_present && any_rules_present;
+	       !pending_rules_present && any_rules_present;
 }
 
 /* linkat's old path (and a new path hidden alongside a failing old path) can fail
@@ -193,11 +193,11 @@ static inline bool susfs_create_post_eexist_needed(uid_t uid,
  * EXDEV before any rule runs.  Re-resolve on any negative answer then, so a hidden
  * old path keeps answering the hidden errno (ENOENT) like an absent one. */
 static inline bool susfs_create_post_err_needed(uid_t uid,
-						bool user_rules_present,
+						bool pending_rules_present,
 						bool any_rules_present, long ret)
 {
 	return ret < 0 && uid >= SUSFS_CREATE_APP_UID_MIN &&
-	       !user_rules_present && any_rules_present;
+	       !pending_rules_present && any_rules_present;
 }
 
 /* Final policy for a resolved rule match: a hidden procfs entry answers the create

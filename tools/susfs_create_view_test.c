@@ -133,8 +133,9 @@ int main(void)
 	assert(d.action == SUSFS_CREATE_HIDE_NEW);
 	assert(d.err == -EROFS);
 
-	/* Cheap gates: an operator rule needs the pre-read; a self-protect-only table
-	 * leaves successful creates alone and only re-resolves an EEXIST answer. */
+	/* Cheap gates: only a pending (unresolved) rule needs the pre-read; resolved
+	 * rules and self-protect entries leave successful creates alone and are
+	 * resolved from the kernel's error answer. */
 	assert(!susfs_create_pre_needed(9999, true));
 	assert(!susfs_create_pre_needed(10000, false));
 	assert(susfs_create_pre_needed(10000, true));
@@ -144,6 +145,7 @@ int main(void)
 	assert(!susfs_create_post_eexist_needed(10000, false, false, -EEXIST));
 	assert(!susfs_create_post_eexist_needed(10000, true, true, -EEXIST));
 	assert(!susfs_create_post_eexist_needed(9999, false, true, -EEXIST));
+	/* Resolved operator rules (no pending rule) use the post answer. */
 	assert(susfs_create_post_eexist_needed(10000, false, true, -EEXIST));
 
 	/* linkat's old path hidden on another filesystem answers EXDEV before the

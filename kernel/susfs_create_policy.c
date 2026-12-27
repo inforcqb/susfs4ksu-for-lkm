@@ -147,10 +147,12 @@ int susfs_create_name_hidden(int dfd, const char __user *path,
 {
 	/* The create gate exists for the app-visible answer on a hidden name.
 	 * Init/zygote/system_server (and every caller below the app uid range)
-	 * create during boot: a permanently registered self-protect rule must not
-	 * turn each of their mkdirat/mknodat/symlinkat/linkat into a path lookup. */
+	 * create during boot: a permanently registered rule must not turn each of
+	 * their mkdirat/mknodat/symlinkat/linkat into a path lookup.  Only a pending
+	 * (unresolved) rule can hide an absent target; resolved rules and
+	 * self-protect entries are answered by the post error resolution. */
 	if (!susfs_create_pre_needed(current_uid().val,
-				     sus_path_user_rules_present()))
+				     sus_path_pending_rules_present()))
 		return 0;
 	return create_hidden_errno(dfd, path, kind, link_old);
 }
@@ -161,10 +163,11 @@ long susfs_create_post_eexist(long ret, int dfd, const char __user *path,
 	int err;
 
 	/* Only an existing name can have been answered by the kernel before the create
-	 * gate saw it.  Re-resolve just that errno: the module's self-protect procfs
-	 * nodes must still answer ENOENT, while a successful create pays no lookup. */
+	 * gate saw it.  Re-resolve just that errno: hidden operator rules and the
+	 * module's self-protect procfs nodes keep their hidden errno, while a
+	 * successful create pays no lookup. */
 	if (!susfs_create_post_eexist_needed(current_uid().val,
-					     sus_path_user_rules_present(),
+					     sus_path_pending_rules_present(),
 					     sus_path_rules_present(), ret))
 		return ret;
 	err = create_hidden_errno(dfd, path, kind, link_old);
@@ -180,9 +183,9 @@ long susfs_create_post_link_err(long ret, int olddfd,
 	/* linkat's old proc-node on another filesystem answers EXDEV (or EPERM)
 	 * before the kernel's create lookup runs, so the EEXIST-only post answer
 	 * cannot cover it.  Re-resolve both ends in the pre-read order (old, then
-	 * new) on any failure, still only when no operator rule was live. */
+	 * new) on any failure, still only when no pending rule was live. */
 	if (!susfs_create_post_err_needed(current_uid().val,
-					  sus_path_user_rules_present(),
+					  sus_path_pending_rules_present(),
 					  sus_path_rules_present(), ret))
 		return ret;
 	err = create_hidden_errno(olddfd, oldpath, SUSFS_CREATE_VIEW_LINKAT, true);
