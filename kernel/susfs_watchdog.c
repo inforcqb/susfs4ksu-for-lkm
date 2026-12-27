@@ -28,6 +28,7 @@
 #include <linux/completion.h>
 #include <linux/wait.h>
 #include <linux/smp.h>
+#include <linux/irq_work.h>
 #include <asm/irq_regs.h>
 #include <asm/ptrace.h>
 #include <linux/proc_fs.h>
@@ -121,6 +122,7 @@ struct wd_reg_capture {
 	int valid;
 };
 static struct wd_reg_capture wd_caps[NR_CPUS];
+static struct irq_work wd_self_work;
 
 static void wd_capture_ipi(void *info)
 {
@@ -163,6 +165,11 @@ static void wd_print_regs(int cpu, const struct pt_regs *r)
 		 (unsigned long long)r->regs[30]);
 }
 
+static void wd_self_work_fn(struct irq_work *work)
+{
+	wd_capture_ipi(&wd_caps[wd_cpu]);
+}
+
 static void wd_capture_regs(void)
 {
 	int cpu;
@@ -175,10 +182,18 @@ static void wd_capture_regs(void)
 		c->csd.func = wd_capture_ipi;
 		c->csd.info = c;
 		smp_wmb();
+		if (cpu == wd_cpu) {
+			if (!irq_work_queue_on(&wd_self_work, (unsigned int)cpu)) {
+				pr_emerg("susfs_watchdog: regs cpu%d no self irq_work\n", cpu);
+				continue;
+			}
+			goto wait_ready;
+		}
 		if (smp_call_function_single_async((unsigned int)cpu, &c->csd) != 0) {
 			pr_emerg("susfs_watchdog: regs cpu%d no IPI (queue failed)\n", cpu);
 			continue;
 		}
+wait_ready:
 		deadline = jiffies + msecs_to_jiffies(200);
 		while (!smp_load_acquire(&c->ready) && time_before(jiffies, deadline))
 			cpu_relax();
@@ -503,6 +518,7 @@ static int __init susfs_watchdog_init(void)
 	}
 	atomic64_set(&wd_last_hit_ns, (s64)ktime_get_ns());
 	cpumask_clear(&wd_downed_mask);
+	init_irq_work(&wd_self_work, wd_self_work_fn);
 
 	wd_proc = proc_create(WD_NODE_NAME, 0600, NULL, &wd_proc_ops);
 	if (!wd_proc) {
