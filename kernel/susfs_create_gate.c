@@ -337,40 +337,84 @@ enum errno_syscall_id {
 static susfs_syscall_fn_t errno_orig[ES_COUNT];
 static susfs_syscall_fn_t errno_orig_compat[ES_COUNT];
 
+/* Keep the table-facing wrappers as small unconditional tail calls into these
+ * helpers.  Clang shrink-wraps a function whose first block can return before
+ * any stack use: an `if (!orig) return -ENOSYS;` directly at the top of the
+ * wrapper moved paciasp after the check on 6.12, so the entry started with an
+ * adrp instead of the PACIASP landing pad the syscall table requires.  The
+ * helper owns the check and the work; the wrapper has no early return and
+ * keeps its landing pad at the first instruction, the same shape that works
+ * for mount_mnt's wrappers. */
+static __nocfi noinline long errno_at_call(const struct pt_regs *regs,
+					    int id, bool compat)
+{
+	susfs_syscall_fn_t orig;
+
+	if (compat)
+		orig = READ_ONCE(errno_orig_compat[id]);
+	else
+		orig = READ_ONCE(errno_orig[id]);
+	if (!orig)
+		return -ENOSYS;
+	return create_post_enotdir(orig(regs), (int)regs->regs[0],
+				   (const char __user *)regs->regs[1]);
+}
+
+static __nocfi noinline long errno_path_call(const struct pt_regs *regs,
+					      int id, bool compat)
+{
+	susfs_syscall_fn_t orig;
+
+	if (compat)
+		orig = READ_ONCE(errno_orig_compat[id]);
+	else
+		orig = READ_ONCE(errno_orig[id]);
+	if (!orig)
+		return -ENOSYS;
+	return create_post_enotdir(orig(regs), AT_FDCWD,
+				   (const char __user *)regs->regs[0]);
+}
+
+static __nocfi noinline long errno_renameat_call(const struct pt_regs *regs,
+						  int id, bool compat)
+{
+	susfs_syscall_fn_t orig;
+	long ret;
+
+	if (compat)
+		orig = READ_ONCE(errno_orig_compat[id]);
+	else
+		orig = READ_ONCE(errno_orig[id]);
+	if (!orig)
+		return -ENOSYS;
+	ret = orig(regs);
+	if (unlikely(ret == -ENOTDIR) &&
+	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
+					  (const char __user *)regs->regs[1]) ||
+	     sus_path_enotdir_hidden_user((int)regs->regs[2],
+					  (const char __user *)regs->regs[3])))
+		return -ENOENT;
+	return ret;
+}
+
 #define ERRNO_AT_WRAP(name, id)					\
 static __nocfi noinline long errno_wrap_##name(const struct pt_regs *regs) \
 {								\
-	susfs_syscall_fn_t orig = READ_ONCE(errno_orig[id]);	\
-	if (!orig)						\
-		return -ENOSYS;					\
-	return create_post_enotdir(orig(regs), (int)regs->regs[0], \
-				   (const char __user *)regs->regs[1]); \
+	return errno_at_call(regs, id, false);			\
 }								\
 static __nocfi noinline long errno_wrap_compat_##name(const struct pt_regs *regs) \
 {								\
-	susfs_syscall_fn_t orig = READ_ONCE(errno_orig_compat[id]); \
-	if (!orig)						\
-		return -ENOSYS;					\
-	return create_post_enotdir(orig(regs), (int)regs->regs[0], \
-				   (const char __user *)regs->regs[1]); \
+	return errno_at_call(regs, id, true);			\
 }
 
 #define ERRNO_PATH_WRAP(name, id)				\
 static __nocfi noinline long errno_wrap_##name(const struct pt_regs *regs) \
 {								\
-	susfs_syscall_fn_t orig = READ_ONCE(errno_orig[id]);	\
-	if (!orig)						\
-		return -ENOSYS;					\
-	return create_post_enotdir(orig(regs), AT_FDCWD,	\
-				   (const char __user *)regs->regs[0]); \
+	return errno_path_call(regs, id, false);		\
 }								\
 static __nocfi noinline long errno_wrap_compat_##name(const struct pt_regs *regs) \
 {								\
-	susfs_syscall_fn_t orig = READ_ONCE(errno_orig_compat[id]); \
-	if (!orig)						\
-		return -ENOSYS;					\
-	return create_post_enotdir(orig(regs), AT_FDCWD,	\
-				   (const char __user *)regs->regs[0]); \
+	return errno_path_call(regs, id, true);			\
 }
 
 ERRNO_AT_WRAP(faccessat, ES_FACCESSAT)
@@ -389,33 +433,11 @@ ERRNO_PATH_WRAP(truncate, ES_TRUNCATE)
 #define ERRNO_RENAMEAT_WRAP(name, id)				\
 static __nocfi noinline long errno_wrap_##name(const struct pt_regs *regs) \
 {								\
-	susfs_syscall_fn_t orig = READ_ONCE(errno_orig[id]);	\
-	long ret;						\
-	if (!orig)						\
-		return -ENOSYS;					\
-	ret = orig(regs);					\
-	if (unlikely(ret == -ENOTDIR) &&			\
-	    (sus_path_enotdir_hidden_user((int)regs->regs[0],	\
-					  (const char __user *)regs->regs[1]) || \
-	     sus_path_enotdir_hidden_user((int)regs->regs[2],	\
-					  (const char __user *)regs->regs[3]))) \
-		return -ENOENT;					\
-	return ret;						\
+	return errno_renameat_call(regs, id, false);		\
 }								\
 static __nocfi noinline long errno_wrap_compat_##name(const struct pt_regs *regs) \
 {								\
-	susfs_syscall_fn_t orig = READ_ONCE(errno_orig_compat[id]); \
-	long ret;						\
-	if (!orig)						\
-		return -ENOSYS;					\
-	ret = orig(regs);					\
-	if (unlikely(ret == -ENOTDIR) &&			\
-	    (sus_path_enotdir_hidden_user((int)regs->regs[0],	\
-					  (const char __user *)regs->regs[1]) || \
-	     sus_path_enotdir_hidden_user((int)regs->regs[2],	\
-					  (const char __user *)regs->regs[3]))) \
-		return -ENOENT;					\
-	return ret;						\
+	return errno_renameat_call(regs, id, true);		\
 }
 
 ERRNO_RENAMEAT_WRAP(renameat, ES_RENAMEAT)
