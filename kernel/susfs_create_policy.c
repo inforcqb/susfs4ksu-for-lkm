@@ -170,3 +170,24 @@ long susfs_create_post_eexist(long ret, int dfd, const char __user *path,
 	err = create_hidden_errno(dfd, path, kind, link_old);
 	return err < 0 ? err : ret;
 }
+
+long susfs_create_post_link_err(long ret, int olddfd,
+				const char __user *oldpath, int newdfd,
+				const char __user *newpath)
+{
+	int err;
+
+	/* linkat's old proc-node on another filesystem answers EXDEV (or EPERM)
+	 * before the kernel's create lookup runs, so the EEXIST-only post answer
+	 * cannot cover it.  Re-resolve both ends in the pre-read order (old, then
+	 * new) on any failure, still only when no operator rule was live. */
+	if (!susfs_create_post_err_needed(current_uid().val,
+					  sus_path_user_rules_present(),
+					  sus_path_rules_present(), ret))
+		return ret;
+	err = create_hidden_errno(olddfd, oldpath, SUSFS_CREATE_VIEW_LINKAT, true);
+	if (err < 0)
+		return err;
+	err = create_hidden_errno(newdfd, newpath, SUSFS_CREATE_VIEW_LINKAT, false);
+	return err < 0 ? err : ret;
+}

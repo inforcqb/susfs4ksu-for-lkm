@@ -188,6 +188,18 @@ static inline bool susfs_create_post_eexist_needed(uid_t uid,
 	       !user_rules_present && any_rules_present;
 }
 
+/* linkat's old path (and a new path hidden alongside a failing old path) can fail
+ * with an error other than EEXIST: an old proc-node on another filesystem answers
+ * EXDEV before any rule runs.  Re-resolve on any negative answer then, so a hidden
+ * old path keeps answering the hidden errno (ENOENT) like an absent one. */
+static inline bool susfs_create_post_err_needed(uid_t uid,
+						bool user_rules_present,
+						bool any_rules_present, long ret)
+{
+	return ret < 0 && uid >= SUSFS_CREATE_APP_UID_MIN &&
+	       !user_rules_present && any_rules_present;
+}
+
 /* Final policy for a resolved rule match: a hidden procfs entry answers the create
  * family like an absent path (ENOENT), regardless of the parent's write permission. */
 static inline struct susfs_create_decision

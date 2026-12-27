@@ -146,6 +146,17 @@ int main(void)
 	assert(!susfs_create_post_eexist_needed(9999, false, true, -EEXIST));
 	assert(susfs_create_post_eexist_needed(10000, false, true, -EEXIST));
 
+	/* linkat's old path hidden on another filesystem answers EXDEV before the
+	 * kernel's create lookup; any negative answer is re-resolved for hidden ends. */
+	assert(!susfs_create_post_err_needed(10000, false, true, 0));
+	assert(susfs_create_post_err_needed(10000, false, true, -EXDEV));
+	assert(susfs_create_post_err_needed(10000, false, true, -EPERM));
+	assert(susfs_create_post_err_needed(10000, false, true, -ENOENT));
+	assert(susfs_create_post_err_needed(10000, false, true, -EEXIST));
+	assert(!susfs_create_post_err_needed(10000, true, true, -EXDEV));
+	assert(!susfs_create_post_err_needed(10000, false, false, -EXDEV));
+	assert(!susfs_create_post_err_needed(9999, false, true, -EXDEV));
+
 	/* A hidden procfs entry answers ENOENT whatever the parent permission would
 	 * have said, and that answer does not need the parent permission check. */
 	v = base_view(SUSFS_CREATE_ST_EXISTS);
@@ -182,6 +193,8 @@ int main(void)
 	v.kind = SUSFS_CREATE_VIEW_LINKAT;
 	v.link_old = true;
 	d = susfs_create_decide_for_rule(&v, true);
+	/* This is the errno the linkat old-path post-error answer returns for EXDEV
+	 * (and EPERM/ENOENT/EEXIST) when the proc node is hidden from the caller. */
 	assert(d.action == SUSFS_CREATE_HIDE_OLD);
 	assert(d.err == -ENOENT);
 

@@ -165,12 +165,10 @@ static __nocfi noinline long create_wrap_linkat(const struct pt_regs *regs)
 	if (ret < 0)
 		return ret;
 	ret = orig(regs);
-	ret = susfs_create_post_eexist(ret, (int)regs->regs[0],
-				       (const char __user *)regs->regs[1],
-				       SUSFS_CREATE_VIEW_LINKAT, true);
-	ret = susfs_create_post_eexist(ret, (int)regs->regs[2],
-				       (const char __user *)regs->regs[3],
-				       SUSFS_CREATE_VIEW_LINKAT, false);
+	ret = susfs_create_post_link_err(ret, (int)regs->regs[0],
+					  (const char __user *)regs->regs[1],
+					  (int)regs->regs[2],
+					  (const char __user *)regs->regs[3]);
 	if (unlikely(ret == -ENOTDIR) &&
 	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
 					  (const char __user *)regs->regs[1]) ||
@@ -257,12 +255,10 @@ static __nocfi noinline long create_wrap_compat_linkat(const struct pt_regs *reg
 	if (ret < 0)
 		return ret;
 	ret = orig(regs);
-	ret = susfs_create_post_eexist(ret, (int)regs->regs[0],
-				       (const char __user *)regs->regs[1],
-				       SUSFS_CREATE_VIEW_LINKAT, true);
-	ret = susfs_create_post_eexist(ret, (int)regs->regs[2],
-				       (const char __user *)regs->regs[3],
-				       SUSFS_CREATE_VIEW_LINKAT, false);
+	ret = susfs_create_post_link_err(ret, (int)regs->regs[0],
+					  (const char __user *)regs->regs[1],
+					  (int)regs->regs[2],
+					  (const char __user *)regs->regs[3]);
 	if (unlikely(ret == -ENOTDIR) &&
 	    (sus_path_enotdir_hidden_user((int)regs->regs[0],
 					  (const char __user *)regs->regs[1]) ||
