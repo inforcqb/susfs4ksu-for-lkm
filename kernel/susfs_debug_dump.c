@@ -49,8 +49,7 @@ module_param(debug_dump_path, charp, 0444);
 static struct task_struct *dbg_task;
 static struct file *dbg_filp;
 static char *dbg_kbuf;
-static struct kmsg_dumper dbg_dumper;
-static bool dbg_dumper_registered;
+static struct kmsg_dump_iter dbg_iter;
 
 struct dbg_cap {
 	struct pt_regs regs;
@@ -60,12 +59,6 @@ struct dbg_cap {
 };
 static struct dbg_cap dbg_caps[NR_CPUS];
 static struct irq_work dbg_self_work;
-
-static void dbg_kmsg_cb(struct kmsg_dumper *dumper, enum kmsg_dump_reason reason)
-{
-	(void)dumper;
-	(void)reason;
-}
 
 static void dbg_write(const void *buf, size_t len)
 {
@@ -220,9 +213,9 @@ static void dbg_dump_once(void)
 
 	/* Complete kernel log ring buffer. */
 	if (dbg_kbuf) {
-		kmsg_dump_rewind(&dbg_dumper);
+		kmsg_dump_rewind(&dbg_iter);
 		len = 0;
-		if (kmsg_dump_get_buffer(&dbg_dumper, true, dbg_kbuf,
+		if (kmsg_dump_get_buffer(&dbg_iter, true, dbg_kbuf,
 					 DBG_KBUF_SIZE, &len) && len)
 			dbg_write(dbg_kbuf, len);
 	}
@@ -276,12 +269,6 @@ int susfs_debug_dump_start(void)
 	if (!dbg_kbuf)
 		pr_warn("susfs_guard_lkm: debug dump kbuf alloc failed\n");
 
-	dbg_dumper.dump = dbg_kmsg_cb;
-	if (kmsg_dump_register(&dbg_dumper))
-		pr_warn("susfs_guard_lkm: debug kmsg_dumper register failed\n");
-	else
-		dbg_dumper_registered = true;
-
 	dbg_mkdir_parent();
 	dbg_filp = filp_open(debug_dump_path,
 			     O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -319,9 +306,5 @@ void susfs_debug_dump_stop(void)
 	if (dbg_kbuf) {
 		vfree(dbg_kbuf);
 		dbg_kbuf = NULL;
-	}
-	if (dbg_dumper_registered) {
-		kmsg_dump_unregister(&dbg_dumper);
-		dbg_dumper_registered = false;
 	}
 }
