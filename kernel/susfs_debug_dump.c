@@ -49,7 +49,11 @@ module_param(debug_dump_path, charp, 0444);
 static struct task_struct *dbg_task;
 static struct file *dbg_filp;
 static char *dbg_kbuf;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
 static struct kmsg_dump_iter dbg_iter;
+#else
+static struct kmsg_dumper dbg_iter;
+#endif
 
 struct dbg_cap {
 	struct pt_regs regs;
