@@ -114,7 +114,7 @@ static int worker_loop(long loops)
 	return fail;
 }
 
-static int stress_main(long argc, char **argv)
+__attribute__((used)) int stress_main(long argc, char **argv)
 {
 	long workers = argc > 1 ? atoi2(argv[1]) : 64;
 	long loops = argc > 2 ? atoi2(argv[2]) : 2000;
