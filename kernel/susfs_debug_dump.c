@@ -233,8 +233,6 @@ static void dbg_dump_once(void)
 	dbg_dump_proc_file("/proc/meminfo");
 	dbg_write_str("\n--- /proc/vmstat ---\n");
 	dbg_dump_proc_file("/proc/vmstat");
-	dbg_write_str("\n--- /proc/slabinfo ---\n");
-	dbg_dump_proc_file("/proc/slabinfo");
 	dbg_write_str("\n===== end debug dump =====\n");
 
 	if (dbg_filp)
