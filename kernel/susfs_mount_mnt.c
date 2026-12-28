@@ -46,6 +46,7 @@
 #include "susfs_hooks.h"
 #include "susfs_log.h"
 #include "sus_mount.h"
+#include "sus_path.h"	/* shared per-task lookup bypass for the gate probe */
 #include "susfs_mount_mnt.h"
 
 /* ---- getname_flags gate (preferred landing point) ---- */
@@ -54,9 +55,20 @@ static int mount_mnt_getname_pre(void *p)
 {
 	struct susfs_getname_ctx *ctx = p;
 	struct path path;
-	bool hidden;
+	bool hidden, already_bypassed;
+	int rc, slot = -1;
 
 	if (!ctx || !ctx->name || !ctx->name->name || !ctx->name->name[0])
+		return 0;
+	/* Absolute paths only.  getname_flags knows neither the syscall's dirfd
+	 * nor its lookup flags, so a relative name resolved against cwd can be a
+	 * different object than the caller's dirfd-relative lookup; leaving those
+	 * to the three lookup consumers keeps them decided on the path the kernel
+	 * really resolved.  The gate adds the absolute-path cases the lookup
+	 * targets do not see (e.g. syscalls outside filename_lookup /
+	 * path_lookupat / path_openat).  Final symlinks are also decided by the
+	 * consumers (this probe uses flags 0 and does not follow them). */
+	if (ctx->name->name[0] != '/')
 		return 0;
 	/* Only an armed SUS_MOUNT that applies to this caller can hide anything;
 	 * the common case (feature off or a non-app caller) returns before any
@@ -68,13 +80,21 @@ static int mount_mnt_getname_pre(void *p)
 	 * not fall into kern_path()/GFP_KERNEL. */
 	if (in_interrupt() || in_atomic())
 		return 0;
-	/* Resolve the caller's (already copied) pathname with the same kern_path
-	 * the old syscall face used: flags 0, so a final symlink is not followed,
-	 * and relative names resolve against the current cwd rather than a
-	 * syscall dirfd.  That is the known semantic limit of a getname-time
-	 * gate.  kern_path() copies with getname_kernel(), never getname_flags(),
+	/* Resolve under the shared per-task lookup bypass: without it the mount
+	 * and sus_path lookup consumers would hide the probe path itself, making
+	 * kern_path() return -ENOENT and leaving the gate blind to the hidden
+	 * mount.  kern_path() copies with getname_kernel(), never getname_flags(),
 	 * so it cannot re-enter this hook. */
-	if (kern_path(ctx->name->name, 0, &path))
+	already_bypassed = sus_path_lookup_bypassed();
+	if (!already_bypassed) {
+		slot = sus_path_lookup_bypass_enter();
+		if (slot < 0)
+			return 0;	/* no guard slot: the consumers decide */
+	}
+	rc = kern_path(ctx->name->name, 0, &path);
+	if (!already_bypassed)
+		sus_path_lookup_bypass_leave(slot);
+	if (rc)
 		return 0;
 	hidden = sus_mount_path_hidden(&path);
 	path_put(&path);
@@ -396,27 +416,37 @@ static struct susfs_hook mm_reg[ARRAY_SIZE(mm_hooks)];
 int susfs_mount_mnt_init(void)
 {
 	int i, inline_ok, fp_ok = 0;
+	bool gate_armed;
 
 	/* Preferred landing point: the single getname_flags gate.  It only arms
 	 * when the loader probe proved getname_flags out of line (hook-map slot
 	 * GETNAME_FLAGS) and the inline backend works; there is no kprobe
-	 * fallback for it.  When armed it replaces the three lookup consumers
-	 * and the seven syscall FP wrappers, so the gate's own kern_path() can
-	 * never be hidden early by a mount_mnt lookup consumer. */
-	if (susfs_hook_register_assign(&mount_mnt_getname,
-				       SUSFS_HOOK_BACKEND_INLINE) == SUSFS_HOOK_OK) {
+	 * fallback for it.  With the gate armed only the seven syscall FP
+	 * wrappers are skipped: the three lookup consumers stay, because they
+	 * decide on the path the kernel really resolved (final symlink, dirfd
+	 * relative), which a getname-time probe cannot know. */
+	gate_armed = susfs_hook_register_assign(&mount_mnt_getname,
+						SUSFS_HOOK_BACKEND_INLINE) == SUSFS_HOOK_OK;
+	if (gate_armed) {
 		mount_mnt_getname_armed = true;
-		SUSFS_LOGI("mount_mnt: getname_flags gate armed (inline) - lookup consumers and FP wrappers skipped\n");
-		return 0;
+		SUSFS_LOGI("mount_mnt: getname_flags gate armed (inline) - lookup consumers kept, FP wrappers skipped\n");
+	} else {
+		SUSFS_LOGI("mount_mnt: getname_flags gate unavailable - falling back to lookup consumers + FP wrappers\n");
 	}
-	SUSFS_LOGI("mount_mnt: getname_flags gate unavailable - falling back to lookup consumers + FP wrappers\n");
 
-	/* Preferred landing point (fallback): the centre's lookup ret hooks. */
+	/* The three lookup consumer faces observe the resolved struct path; keep
+	 * them in both modes so symlink/dirfd lookups are decided on the real
+	 * lookup even when the gate is armed. */
 	inline_ok = 0;
 	inline_ok += susfs_hook_register(&mount_mnt_lookup_file) >= 0;
 	inline_ok += susfs_hook_register(&mount_mnt_lookup_vfs) >= 0;
 	inline_ok += susfs_hook_register(&mount_mnt_openat) >= 0;
 	SUSFS_LOGI("mount_mnt: lookup inline %d/3\n", inline_ok);
+
+	if (gate_armed) {
+		SUSFS_LOGI("mount_mnt: FP wrappers skipped (getname gate armed)\n");
+		return 0;
+	}
 
 	/* All three lookup consumers observe the resolved path; the FP fallback
 	 * would only repeat the walk and add its own pathname read. */

@@ -1525,6 +1525,18 @@ static void enotdir_bypass_leave(int slot)
         WRITE_ONCE(enotdir_bypass_tasks[slot], NULL);
 }
 
+/* Shared with other features' internal probe lookups (the mount getname
+ * gate); the semantics are the same as the ENOTDIR probe's own guard. */
+int sus_path_lookup_bypass_enter(void)
+{
+    return enotdir_bypass_enter();
+}
+
+void sus_path_lookup_bypass_leave(int slot)
+{
+    enotdir_bypass_leave(slot);
+}
+
 static bool enotdir_caller_eligible(void)
 {
     if (!sus_path_rules_present())

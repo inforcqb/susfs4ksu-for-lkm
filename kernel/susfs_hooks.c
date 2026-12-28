@@ -320,7 +320,7 @@ long __nocfi susfs_path_openat_decide(unsigned long *saved)
 	unsigned int i, n = READ_ONCE(targets[SUSFS_HOOK_TARGET_PATH_OPENAT].nconsumers);
 	int skip = 0;
 
-	if (IS_ERR_OR_NULL(file) || !n)
+	if (IS_ERR_OR_NULL(file) || !n || unlikely(sus_path_lookup_bypassed()))
 		return (long)file;
 	ctx.inode = file_inode(file);
 	ctx.path = &file->f_path;

@@ -52,6 +52,14 @@ bool sus_path_user_rules_present(void);
  * internal kern_path() probe, so lookup hooks neither recurse nor hide the probe result. */
 bool sus_path_lookup_bypassed(void);
 
+/* Take/release a per-task bypass slot for another feature's internal probe
+ * lookup (the mount getname gate): while the current task is in a slot,
+ * susfs_lookup_decide() (and the sus_path LSM faces) skip hiding, so the
+ * probe observes the real path.  Enter returns a slot >= 0, or -1 when the
+ * task already holds one or all slots are busy; leave accepts -1 as a no-op. */
+int sus_path_lookup_bypass_enter(void);
+void sus_path_lookup_bypass_leave(int slot);
+
 /* Check whether an -ENOTDIR failure (trailing slash on a hidden regular file, O_DIRECTORY /
  * chdir on a hidden non-directory, or traversal through one) was caused by a path hidden from
  * the current caller.  Returns true if the caller should receive -ENOENT instead. */
