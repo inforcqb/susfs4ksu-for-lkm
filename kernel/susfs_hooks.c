@@ -24,6 +24,7 @@
 #include <linux/dcache.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
+#include <linux/namei.h>	/* LOOKUP_EMPTY for the getname_flags gate */
 #include <linux/kprobes.h>
 #include <linux/seq_file.h>
 #include <linux/mutex.h>
@@ -397,6 +398,57 @@ __visible __nocfi noinline long susfs_proc_fd_link_decide(unsigned long *saved)
 				      SUSFS_HOOK_TARGET_PROC_FD_LINK);
 }
 
+/* ---- structured target: getname_flags ---- */
+
+extern void susfs_getname_flags_stub(void);
+extern unsigned long susfs_getname_flags_tramp;
+
+/* Fixed absent path written over name->name in place.  getname_flags has
+ * returned a struct filename whose name either points at iname inside the
+ * names_cache allocation or, for a near-PATH_MAX name, at the names_cache
+ * buffer itself; both give well over 256 writable bytes until putname().
+ * 255 bytes + NUL stays below that, the trailing '/' padding keeps the string
+ * path-shaped, and the nonexistent "-1" component makes the caller's own path
+ * resolution answer -ENOENT without touching the filename pointer. */
+#define SUSFS_GETNAME_GONE		"/proc/self/fd/-1"
+#define SUSFS_GETNAME_GONE_PREFIX	(sizeof(SUSFS_GETNAME_GONE) - 1)
+#define SUSFS_GETNAME_GONE_LEN		255
+
+static void susfs_getname_poison(struct filename *name)
+{
+	char *p = (char *)name->name;
+
+	memcpy(p, SUSFS_GETNAME_GONE, SUSFS_GETNAME_GONE_PREFIX);
+	memset(p + SUSFS_GETNAME_GONE_PREFIX, '/',
+	       SUSFS_GETNAME_GONE_LEN - SUSFS_GETNAME_GONE_PREFIX);
+	p[SUSFS_GETNAME_GONE_LEN] = '\0';
+}
+
+long __nocfi susfs_getname_flags_decide(unsigned long *saved)
+{
+	struct filename *name = (struct filename *)saved[20];
+	struct susfs_getname_ctx ctx;
+	unsigned int i, n = READ_ONCE(targets[SUSFS_HOOK_TARGET_GETNAME_FLAGS].nconsumers);
+	int flags = (int)saved[1];
+
+	if (IS_ERR_OR_NULL(name) || !name->name || !name->name[0] ||
+	    (flags & LOOKUP_EMPTY))
+		return (long)name;
+	if (!n)
+		return (long)name;
+	ctx.name = name;
+	ctx.flags = flags;
+	for (i = 0; i < n; i++) {
+		struct susfs_hook *c = READ_ONCE(targets[SUSFS_HOOK_TARGET_GETNAME_FLAGS].consumers[i]);
+
+		if (c && c->pre && c->pre(&ctx)) {
+			susfs_getname_poison(name);
+			break;
+		}
+	}
+	return (long)name;
+}
+
 /* Only a target with a centre-owned wrapper can be inline-hooked and can carry
  * more than one consumer.  Raw targets are installed per consumer. */
 static struct hook_target *target_of(enum susfs_hook_target target)
@@ -418,7 +470,8 @@ static struct hook_target *target_of(enum susfs_hook_target target)
 	    target != SUSFS_HOOK_TARGET_SHOW_MAP &&
 	    target != SUSFS_HOOK_TARGET_SHOW_SMAP &&
 	    target != SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID &&
-	    target != SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX)
+	    target != SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX &&
+	    target != SUSFS_HOOK_TARGET_GETNAME_FLAGS)
 		return NULL;
 	return &targets[target];
 }
@@ -647,6 +700,16 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)susfs_stub_proc_fd_link,
 					 &susfs_stub_proc_fd_link_tramp);
+		if (rc)
+			return SUSFS_HOOK_INSTALL_FAILED;
+		t->backend = BACKEND_INLINE;
+		t->installed = true;
+		return SUSFS_HOOK_OK;
+	}
+	if (t->slot == SUSFS_HOOK_GETNAME_FLAGS) {
+		rc = susfs_hk_inline_stub(&t->inline_hook, t->symbol,
+					 (unsigned long)susfs_getname_flags_stub,
+					 &susfs_getname_flags_tramp);
 		if (rc)
 			return SUSFS_HOOK_INSTALL_FAILED;
 		t->backend = BACKEND_INLINE;
@@ -1155,6 +1218,7 @@ static const struct target_desc target_desc[SUSFS_HOOK_TARGET_COUNT] = {
 	[SUSFS_HOOK_TARGET_PROC_FD_LINK]		= { "proc_fd_link", SUSFS_HOOK_PROC_FD_LINK, NULL },
 	[SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID]		= { "security_context_to_sid_core", -1, NULL },
 	[SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX]		= { "security_sid_to_context", -1, NULL },
+	[SUSFS_HOOK_TARGET_GETNAME_FLAGS]		= { "getname_flags", SUSFS_HOOK_GETNAME_FLAGS, NULL },
 };
 
 int susfs_hooks_init(void)

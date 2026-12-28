@@ -35,6 +35,7 @@
 #include <linux/slab.h>	/* kmalloc()/kfree() */
 #include <linux/namei.h>
 #include <linux/path.h>
+#include <linux/preempt.h>
 #include <linux/fcntl.h>
 #include <linux/stat.h>
 #include <linux/uaccess.h>
@@ -46,6 +47,48 @@
 #include "susfs_log.h"
 #include "sus_mount.h"
 #include "susfs_mount_mnt.h"
+
+/* ---- getname_flags gate (preferred landing point) ---- */
+
+static int mount_mnt_getname_pre(void *p)
+{
+	struct susfs_getname_ctx *ctx = p;
+	struct path path;
+	bool hidden;
+
+	if (!ctx || !ctx->name || !ctx->name->name || !ctx->name->name[0])
+		return 0;
+	/* Only an armed SUS_MOUNT that applies to this caller can hide anything;
+	 * the common case (feature off or a non-app caller) returns before any
+	 * path walk or allocation. */
+	if (!sus_mount_path_check_needed())
+		return 0;
+	/* getname_flags is normally reached from syscall context, but a
+	 * kernel-internal caller running under an app's creds while atomic must
+	 * not fall into kern_path()/GFP_KERNEL. */
+	if (in_interrupt() || in_atomic())
+		return 0;
+	/* Resolve the caller's (already copied) pathname with the same kern_path
+	 * the old syscall face used: flags 0, so a final symlink is not followed,
+	 * and relative names resolve against the current cwd rather than a
+	 * syscall dirfd.  That is the known semantic limit of a getname-time
+	 * gate.  kern_path() copies with getname_kernel(), never getname_flags(),
+	 * so it cannot re-enter this hook. */
+	if (kern_path(ctx->name->name, 0, &path))
+		return 0;
+	hidden = sus_mount_path_hidden(&path);
+	path_put(&path);
+	return hidden ? 1 : 0;
+}
+
+static struct susfs_hook mount_mnt_getname = {
+	.owner = "mount_mnt",
+	.name = "mnt:getname_flags",
+	.target = SUSFS_HOOK_TARGET_GETNAME_FLAGS,
+	.pre = mount_mnt_getname_pre,
+};
+
+static bool mount_mnt_getname_armed;
 
 /* ---- lookup inline face ---- */
 
@@ -354,7 +397,21 @@ int susfs_mount_mnt_init(void)
 {
 	int i, inline_ok, fp_ok = 0;
 
-	/* Preferred landing point: the centre's lookup ret hooks. */
+	/* Preferred landing point: the single getname_flags gate.  It only arms
+	 * when the loader probe proved getname_flags out of line (hook-map slot
+	 * GETNAME_FLAGS) and the inline backend works; there is no kprobe
+	 * fallback for it.  When armed it replaces the three lookup consumers
+	 * and the seven syscall FP wrappers, so the gate's own kern_path() can
+	 * never be hidden early by a mount_mnt lookup consumer. */
+	if (susfs_hook_register_assign(&mount_mnt_getname,
+				       SUSFS_HOOK_BACKEND_INLINE) == SUSFS_HOOK_OK) {
+		mount_mnt_getname_armed = true;
+		SUSFS_LOGI("mount_mnt: getname_flags gate armed (inline) - lookup consumers and FP wrappers skipped\n");
+		return 0;
+	}
+	SUSFS_LOGI("mount_mnt: getname_flags gate unavailable - falling back to lookup consumers + FP wrappers\n");
+
+	/* Preferred landing point (fallback): the centre's lookup ret hooks. */
 	inline_ok = 0;
 	inline_ok += susfs_hook_register(&mount_mnt_lookup_file) >= 0;
 	inline_ok += susfs_hook_register(&mount_mnt_lookup_vfs) >= 0;
@@ -389,6 +446,10 @@ void susfs_mount_mnt_exit(void)
 {
 	int i;
 
+	if (mount_mnt_getname_armed) {
+		susfs_hook_unregister(&mount_mnt_getname);
+		mount_mnt_getname_armed = false;
+	}
 	if (mount_mnt_lookup_file.backend != SUSFS_HOOK_BACKEND_NONE)
 		susfs_hook_unregister(&mount_mnt_lookup_file);
 	if (mount_mnt_lookup_vfs.backend != SUSFS_HOOK_BACKEND_NONE)

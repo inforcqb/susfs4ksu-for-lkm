@@ -72,6 +72,7 @@ enum susfs_hook_target {
 	SUSFS_HOOK_TARGET_PROC_FD_LINK,		/* fs/proc/fd.c proc_fd_link */
 	SUSFS_HOOK_TARGET_SELINUX_CTX_TO_SID,	/* security_context_to_sid_core ret */
 	SUSFS_HOOK_TARGET_SELINUX_SID_TO_CTX,	/* security_sid_to_context ret */
+	SUSFS_HOOK_TARGET_GETNAME_FLAGS,	/* fs/namei.c getname_flags ret */
 	SUSFS_HOOK_TARGET_COUNT
 };
 
@@ -82,6 +83,7 @@ struct seq_file;
 struct vm_area_struct;
 struct inode;
 struct seq_operations;
+struct filename;
 
 struct susfs_avc_ctx {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
@@ -116,6 +118,17 @@ struct susfs_inode_ctx {
  * non-zero skips the original call. */
 struct susfs_shutdown_ctx {
 	struct super_block *sb;
+};
+
+/* getname_flags: the caller's pathname has been copied into the filename's
+ * writable names_cache buffer and the kernel has already rejected the invalid
+ * argument shapes it rejects before getname.  A consumer returning non-zero
+ * asks the centre to overwrite name->name in place with a fixed absent path, so
+ * the caller's own path resolution answers -ENOENT.  Empty paths and
+ * LOOKUP_EMPTY never reach the consumers. */
+struct susfs_getname_ctx {
+	struct filename *name;
+	int flags;
 };
 
 struct susfs_fp_hook;

@@ -85,6 +85,25 @@ susfs_uname_stub:
 	ret
 	.size	susfs_uname_stub, . - susfs_uname_stub
 
+	/* getname_flags returns struct filename * (or ERR_PTR).  The stub runs the
+	 * original body, keeps its return in saved[20] and lets the decide read
+	 * the saved flags/name and return the same pointer; the pathname rewrite
+	 * itself happens in place on the names_cache buffer the caller owns. */
+	.globl	susfs_getname_flags_stub
+	.type	susfs_getname_flags_stub, %function
+susfs_getname_flags_stub:
+	SUSFS_SAVE_ARGS
+	ldr	x16, =susfs_getname_flags_tramp
+	ldr	x16, [x16]
+	blr	x16
+	str	x0, [sp, #160]
+	mov	x0, sp
+	bl	susfs_getname_flags_decide
+	ldr	x30, [sp, #152]
+	add	sp, sp, #176
+	ret
+	.size	susfs_getname_flags_stub, . - susfs_getname_flags_stub
+
 	.bss
 	.align	3
 	.globl	susfs_path_lookupat_tramp
@@ -98,4 +117,7 @@ susfs_path_openat_tramp:
 	.quad	0
 	.globl	susfs_uname_tramp
 susfs_uname_tramp:
+	.quad	0
+	.globl	susfs_getname_flags_tramp
+susfs_getname_flags_tramp:
 	.quad	0

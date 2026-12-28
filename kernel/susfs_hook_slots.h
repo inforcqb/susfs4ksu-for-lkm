@@ -59,6 +59,10 @@
 	X(PATH_LOOKUPAT,		path_lookupat)		\
 	/* /proc/<pid>/fd/<N> link resolution (fs/proc/fd.c): shares the \
 	 * ei->op.proc_get_link ABI with map_files_get_link. */ \
-	X(PROC_FD_LINK,			proc_fd_link)
+	X(PROC_FD_LINK,			proc_fd_link)		\
+	/* fs/namei.c getname_flags: the one place every pathname syscall \
+	 * copies the user path into a struct filename.  Appended as the last \
+	 * slot so the loader cache's slot-count check re-probes. */ \
+	X(GETNAME_FLAGS,		getname_flags)
 
 #endif /* _SUSFS_HOOK_SLOTS_H */
