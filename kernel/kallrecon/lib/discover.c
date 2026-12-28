@@ -287,8 +287,17 @@ static int commit_offsets_trim(unsigned long cand, int len, int tail,
 			       unsigned long *best_cand, int *best_len)
 {
 	if (tail != 0 && (tail & KS_2M_MASK) == 0 &&
-	    commit_offsets(cand, len - 1, best_cand, best_len))
+	    commit_offsets(cand, len - 1, best_cand, best_len)) {
+		/*
+		 * The trimmed length may verify even when the 2M-aligned
+		 * tail is a real _end entry.  If the published range still
+		 * has room for all len entries, republish the raw length.
+		 */
+		if (klbase_addr > cand &&
+		    (klbase_addr - cand) / 4 >= (unsigned long)len)
+			publish_offsets(cand, len, best_cand, best_len);
 		return 1;
+	}
 	return commit_offsets(cand, len, best_cand, best_len);
 }
 
