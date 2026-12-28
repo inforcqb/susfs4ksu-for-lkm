@@ -84,7 +84,10 @@ static int mount_mnt_getname_pre(void *p)
 	 * and sus_path lookup consumers would hide the probe path itself, making
 	 * kern_path() return -ENOENT and leaving the gate blind to the hidden
 	 * mount.  kern_path() copies with getname_kernel(), never getname_flags(),
-	 * so it cannot re-enter this hook. */
+	 * so it cannot re-enter this hook.
+	 * If this task is already bypassed, reuse that outer guard: no second
+	 * slot is taken and no leave is issued, so the outer window stays
+	 * covered until its own owner leaves. */
 	already_bypassed = sus_path_lookup_bypassed();
 	if (!already_bypassed) {
 		slot = sus_path_lookup_bypass_enter();
@@ -421,15 +424,21 @@ int susfs_mount_mnt_init(void)
 	/* Preferred landing point: the single getname_flags gate.  It only arms
 	 * when the loader probe proved getname_flags out of line (hook-map slot
 	 * GETNAME_FLAGS) and the inline backend works; there is no kprobe
-	 * fallback for it.  With the gate armed only the seven syscall FP
-	 * wrappers are skipped: the three lookup consumers stay, because they
-	 * decide on the path the kernel really resolved (final symlink, dirfd
-	 * relative), which a getname-time probe cannot know. */
+	 * fallback for it.  The three lookup consumers stay in both modes,
+	 * because they decide on the path the kernel really resolved (final
+	 * symlink, dirfd relative), which a getname-time probe cannot know.
+	 *
+	 * The seven syscall FP wrappers are dropped only when the gate is armed
+	 * *and* all three lookup consumers installed (inline_ok == 3).  With a
+	 * partial lookup face the gate on its own is not a replacement: it only
+	 * sees callers that actually reach getname_flags and only decides
+	 * absolute paths, so the original FP fallback must stay for relative /
+	 * symlink lookups and for call sites where getname_flags is inlined. */
 	gate_armed = susfs_hook_register_assign(&mount_mnt_getname,
 						SUSFS_HOOK_BACKEND_INLINE) == SUSFS_HOOK_OK;
 	if (gate_armed) {
 		mount_mnt_getname_armed = true;
-		SUSFS_LOGI("mount_mnt: getname_flags gate armed (inline) - lookup consumers kept, FP wrappers skipped\n");
+		SUSFS_LOGI("mount_mnt: getname_flags gate armed (inline)\n");
 	} else {
 		SUSFS_LOGI("mount_mnt: getname_flags gate unavailable - falling back to lookup consumers + FP wrappers\n");
 	}
@@ -443,10 +452,13 @@ int susfs_mount_mnt_init(void)
 	inline_ok += susfs_hook_register(&mount_mnt_openat) >= 0;
 	SUSFS_LOGI("mount_mnt: lookup inline %d/3\n", inline_ok);
 
-	if (gate_armed) {
-		SUSFS_LOGI("mount_mnt: FP wrappers skipped (getname gate armed)\n");
+	if (gate_armed && inline_ok == 3) {
+		SUSFS_LOGI("mount_mnt: FP wrappers skipped (getname gate armed, lookup inline 3/3)\n");
 		return 0;
 	}
+	if (gate_armed)
+		SUSFS_LOGI("mount_mnt: getname gate armed but lookup inline %d/3 - keeping FP wrappers\n",
+			   inline_ok);
 
 	/* All three lookup consumers observe the resolved path; the FP fallback
 	 * would only repeat the walk and add its own pathname read. */
