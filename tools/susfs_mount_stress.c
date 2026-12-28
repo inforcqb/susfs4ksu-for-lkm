@@ -74,10 +74,10 @@ static int worker_loop(long loops)
 	long i, rc;
 
 	for (i = 0; i < loops; i++) {
-		rc = sc6(SYS_openat, AT_FDCWD, (s64)"/init", O_RDONLY, 0, 0, 0, 0);
+		rc = sc6(SYS_openat, AT_FDCWD, (s64)"/init", O_RDONLY, 0, 0, 0);
 		if (rc < 0) fail++; else sc6(SYS_close, rc, 0, 0, 0, 0, 0);
 
-		rc = sc6(SYS_newfstatat, AT_FDCWD, (s64)"/init", (s64)st, 0, 0, 0, 0);
+		rc = sc6(SYS_newfstatat, AT_FDCWD, (s64)"/init", (s64)st, 0, 0, 0);
 		if (rc) fail++;
 
 		rc = sc6(SYS_statx, AT_FDCWD, (s64)"/init", 0, 0x7ff, (s64)stx, 0);
