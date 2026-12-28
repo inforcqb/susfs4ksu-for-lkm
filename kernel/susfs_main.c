@@ -41,6 +41,7 @@
 #include "susfs_hook_engine.h"
 #include "susfs_hooks.h"
 #include "susfs_main_data.h"
+#include "susfs_debug_dump.h"
 
 /* The module's own name lives in susfs_core.h (SUSFS_LKM_MODULE_NAME / SUSFS_LKM_SYSFS_DIR):
  * /sys/module's directory and the rules that hide it (susfs_hide_syms.c) must agree, and the
@@ -347,6 +348,7 @@ static int __init susfs_init(void)
      * sus_path_exit() empties while its LSM layer still answers ENOENT for the nodes. */
     susfs_self_hide_nodes();
     susfs_relabel_control_nodes();
+    (void)susfs_debug_dump_start();
 
     /* Operator note.  The module hides its own traces from EVERY caller, root included (a
      * built-in SUSFS has no module entry, so hiding it only from non-root would leave a
@@ -372,6 +374,7 @@ static int __init susfs_init(void)
 
 static void __exit susfs_exit(void)
 {
+    susfs_debug_dump_stop();
     susfs_stub_debug_exit();
     susfs_stub_selftest_exit();
     susfs_layers_down((int)ARRAY_SIZE(susfs_layers) - 1);
