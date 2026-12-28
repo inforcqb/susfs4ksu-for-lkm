@@ -815,6 +815,20 @@ jobs:
           path: /tmp/susfs_bench
           if-no-files-found: error
 
+      - name: Build mount concurrency stress
+        run: |
+          clang --target=aarch64-linux-gnu -O2 -nostdlib -static-pie \
+                -fno-stack-protector -fno-builtin -fuse-ld=lld -Wl,-e,_start \
+                -o /tmp/susfs_mount_stress tools/susfs_mount_stress.c
+          file /tmp/susfs_mount_stress
+
+      - name: Upload mount concurrency stress
+        uses: actions/upload-artifact@v6
+        with:
+          name: susfs_mount_stress
+          path: /tmp/susfs_mount_stress
+          if-no-files-found: error
+
       # Resolves this process's own /proc/self/map_files entries N times, as the uid it is started
       # with.  The map_files layer answers -ENOENT whether or not the reference the callee took is
       # handed over, so the leak is only visible afterwards: an unmount of the mapping's filesystem
