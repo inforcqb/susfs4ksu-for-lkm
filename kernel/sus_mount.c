@@ -147,6 +147,7 @@
 #include "susfs_abi.h"
 #include "susfs_log.h"
 #include "sus_mount.h"
+#include "susfs_kstat.h"
 #include "susfs_mount_fp.h"
 #include "susfs_mount_mnt.h"
 #include "sus_path.h"
@@ -466,6 +467,85 @@ static atomic_t n_dbg_logged = ATOMIC_INIT(0);
  * kprobe used to see, without the kprobe's "no sleep" limit. */
 static bool sb_down_ok;
 
+/* Lockless direct-mapped negative cache for mounts already proven not to match
+ * any hide prefix in sus_mount_path_hidden().  Invalidated whenever a superblock
+ * shuts down, a mount attaches/moves, or the prefix table changes. */
+#define SUS_MOUNT_SAFE_CACHE_SIZE 64
+struct sus_mount_safe_slot {
+    u32 seq;
+    int mnt_id;
+    dev_t s_dev;
+    unsigned long root_ino;
+    u32 gen;
+};
+
+static struct sus_mount_safe_slot sus_mount_safe_cache[SUS_MOUNT_SAFE_CACHE_SIZE];
+static DEFINE_SPINLOCK(sus_mount_safe_lock);
+static atomic_t sus_mount_safe_gen = ATOMIC_INIT(1);
+
+static inline u32 sus_mount_safe_epoch(void)
+{
+    return (u32)atomic_read(&sus_mount_safe_gen) + sus_mount_prefix_gen();
+}
+
+static inline void sus_mount_safe_invalidate(void)
+{
+    atomic_inc(&sus_mount_safe_gen);
+}
+
+static bool sus_mount_safe_lookup(const struct mount *r, u32 epoch)
+{
+    struct dentry *root = r->mnt.mnt_root;
+    unsigned long ino;
+    dev_t s_dev;
+    int mnt_id = r->mnt_id;
+    struct sus_mount_safe_slot *s;
+    u32 seq1, seq2;
+    bool hit;
+
+    if (!root || !root->d_inode || !r->mnt.mnt_sb)
+        return false;
+    ino = root->d_inode->i_ino;
+    s_dev = r->mnt.mnt_sb->s_dev;
+    s = &sus_mount_safe_cache[((u32)mnt_id ^ (u32)s_dev) &
+                              (SUS_MOUNT_SAFE_CACHE_SIZE - 1)];
+
+    seq1 = smp_load_acquire(&s->seq);
+    if (seq1 & 1u)
+        return false;
+    hit = (s->gen == epoch && s->mnt_id == mnt_id &&
+           s->s_dev == s_dev && s->root_ino == ino);
+    smp_rmb();
+    seq2 = READ_ONCE(s->seq);
+    return hit && seq1 == seq2;
+}
+
+static void sus_mount_safe_store(const struct mount *r, u32 epoch)
+{
+    struct dentry *root = r->mnt.mnt_root;
+    unsigned long flags, ino;
+    dev_t s_dev;
+    int mnt_id = r->mnt_id;
+    struct sus_mount_safe_slot *s;
+
+    if (!root || !root->d_inode || !r->mnt.mnt_sb)
+        return;
+    ino = root->d_inode->i_ino;
+    s_dev = r->mnt.mnt_sb->s_dev;
+    s = &sus_mount_safe_cache[((u32)mnt_id ^ (u32)s_dev) &
+                              (SUS_MOUNT_SAFE_CACHE_SIZE - 1)];
+
+    spin_lock_irqsave(&sus_mount_safe_lock, flags);
+    WRITE_ONCE(s->seq, s->seq + 1);
+    smp_wmb();
+    s->mnt_id = mnt_id;
+    s->s_dev = s_dev;
+    s->root_ino = ino;
+    s->gen = epoch;
+    smp_store_release(&s->seq, s->seq + 1);
+    spin_unlock_irqrestore(&sus_mount_safe_lock, flags);
+}
+
 static int sus_mount_sb_down_consumer(void *p)
 {
     struct susfs_shutdown_ctx *ctx = p;
@@ -474,6 +554,7 @@ static int sus_mount_sb_down_consumer(void *p)
     atomic_inc(&n_sb_down);
     if (!sb)
         return 0;
+    sus_mount_safe_invalidate();
     sus_mount_ident_drop_dev(sb->s_dev);
     sus_mount_idmap_drop_dev(sb->s_dev);
     return 0;
@@ -801,6 +882,7 @@ static int sus_mount_newmnt_ret(struct kretprobe_instance *ri, struct pt_regs *r
     if (!susfs_ptr_plausible(r) || (long)regs_return_value(regs) != 0)
         return 0;			/* the attach failed: nothing was mounted */
     atomic_inc(&n_newmnt_seen);
+    sus_mount_safe_invalidate();
     /* A successful attach leaves the mount with a parent; without one there is no
      * mountpoint path to test and no parent chain for the shown id. */
     if (!r->mnt_parent || r->mnt_parent == r)
@@ -1077,12 +1159,39 @@ static int sus_mount_statx_entry_do(struct kretprobe_instance *ri, struct pt_reg
     return 0;
 }
 
+void sus_mount_spoof_statx_user(unsigned long ubuf)
+{
+    u64 id = 0, shown;
+    int new_id;
+
+    if (!READ_ONCE(mount_registered) || !ubuf || !sus_mount_idmap_used())
+        return;
+    if (sus_mount_is_su_domain())
+        return;
+    atomic_inc(&n_statx_hits);
+    if (copy_from_user(&id, (void __user *)(ubuf + offsetof(struct statx, stx_mnt_id)),
+                       sizeof(id))) {
+        atomic_inc(&n_statx_copyfail);
+        return;
+    }
+    new_id = sus_mount_idmap_shown_for((int)id);
+    if (new_id <= 0) {
+        atomic_inc(&n_statx_nomap);
+        return;
+    }
+    shown = (u64)new_id;
+    if (copy_to_user((void __user *)(ubuf + offsetof(struct statx, stx_mnt_id)),
+                     &shown, sizeof(shown))) {
+        atomic_inc(&n_statx_copyfail);
+        return;
+    }
+    atomic_inc(&n_statx_rewrites);
+}
+
 static int sus_mount_statx_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
     struct sus_mount_kretprobe_state *st = (struct sus_mount_kretprobe_state *)ri->data;
     unsigned long ubuf = st->ubuf;
-    u64 id = 0, shown;
-    int new_id;
 
     atomic_inc(&n_statx_ret);
     if ((long)regs_return_value(regs) != 0) {
@@ -1097,27 +1206,7 @@ static int sus_mount_statx_ret(struct kretprobe_instance *ri, struct pt_regs *re
                             st->where);
         return 0;
     }
-    if (sus_mount_is_su_domain())
-        return 0;
-
-    atomic_inc(&n_statx_hits);
-    if (copy_from_user(&id, (void __user *)(ubuf + offsetof(struct statx, stx_mnt_id)),
-                       sizeof(id))) {
-        atomic_inc(&n_statx_copyfail);
-        return 0;
-    }
-    new_id = sus_mount_idmap_shown_for((int)id);
-    if (new_id <= 0) {
-        atomic_inc(&n_statx_nomap);
-        return 0;
-    }
-    shown = (u64)new_id;
-    if (copy_to_user((void __user *)(ubuf + offsetof(struct statx, stx_mnt_id)),
-                     &shown, sizeof(shown))) {
-        atomic_inc(&n_statx_copyfail);
-        return 0;
-    }
-    atomic_inc(&n_statx_rewrites);
+    sus_mount_spoof_statx_user(ubuf);
     return 0;
 }
 
@@ -2269,7 +2358,7 @@ static void sus_mount_unregister(void)
     }
     if (sb_down_ok) {
         susfs_hook_unregister(&sm_sb_down_hook);
-        sb_down_ok = false;
+        WRITE_ONCE(sb_down_ok, false);
     }
     if (kr_clone_ns_ok) {
         susfs_hook_unregister(&sm_clone_ns_hook);
@@ -2277,15 +2366,16 @@ static void sus_mount_unregister(void)
     }
     if (kr_newmnt_ok) {
         susfs_hook_unregister(&sm_newmnt_hook);
-        kr_newmnt_ok = false;
+        WRITE_ONCE(kr_newmnt_ok, false);
     }
-    mount_registered = false;
+    WRITE_ONCE(mount_registered, false);
+    sus_mount_safe_invalidate();
     mutex_unlock(&sus_mount_ctl_lock);
 }
 
 bool sus_mount_hide_active(void)
 {
-    return mount_registered;
+    return READ_ONCE(mount_registered);
 }
 
 /* Path layer (sus_path lookup consumer): is this inode's mount one of ours,
@@ -2300,11 +2390,15 @@ bool sus_mount_hide_active(void)
 bool sus_mount_path_hidden(const struct path *path)
 {
     struct mount *r;
-    char *buf;
+    char sbuf[256];
+    char *hbuf = NULL;
     const char *p;
+    struct path root;
+    u32 epoch = 0;
+    bool use_cache;
     bool hidden;
 
-    if (!path || !path->mnt || !mount_registered)
+    if (!path || !path->mnt || !READ_ONCE(mount_registered))
         return false;
     if (!sus_mount_uid_app(__kuid_val(current_uid())))
         return false;
@@ -2315,22 +2409,33 @@ bool sus_mount_path_hidden(const struct path *path)
         return true;
     if (!sus_mount_prefix_count())
         return false;
-    buf = kmalloc(PATH_MAX, GFP_KERNEL);
-    if (!buf)
-        return false;
+
+    use_cache = READ_ONCE(sb_down_ok) && READ_ONCE(kr_newmnt_ok);
+    if (use_cache) {
+        epoch = sus_mount_safe_epoch();
+        if (sus_mount_safe_lookup(r, epoch))
+            return false;
+    }
+
     /* Match the mount's SOURCE path, not the accessed path: a bind mount of
      * /data/adb/modules/... onto /aped/<...> (zygisk's dex2oat binds are the
      * live example) has its root dentry in /data/adb, while the accessed path
      * is nowhere near it.  The root dentry's d_path is exactly that source. */
-    {
-        struct path root = { .mnt = path->mnt, .dentry = path->mnt->mnt_root };
-
-        p = sus_mount_d_path(&root, buf, PATH_MAX);
+    root.mnt = path->mnt;
+    root.dentry = path->mnt->mnt_root;
+    p = sus_mount_d_path(&root, sbuf, sizeof(sbuf));
+    if (IS_ERR(p) && PTR_ERR(p) == -ENAMETOOLONG) {
+        hbuf = kmalloc(PATH_MAX, GFP_KERNEL);
+        if (!hbuf)
+            return false;
+        p = sus_mount_d_path(&root, hbuf, PATH_MAX);
     }
     hidden = !IS_ERR(p) && p && sus_mount_prefix_match(p);
     if (hidden)
         sus_mount_ident_add(r, 0);
-    kfree(buf);
+    else if (use_cache && !IS_ERR(p) && p)
+        sus_mount_safe_store(r, epoch);
+    kfree(hbuf);
     return hidden;
 }
 
@@ -2407,17 +2512,21 @@ static int sus_mount_register(void)
     rc = sus_mount_fdinfo_arm();
     if (rc)
         pr_warn("sus_mount: the fdinfo probe could not be armed %d - /proc/<pid>/fdinfo keeps printing the real mnt_id\n", rc);
-    rc = susfs_hook_register(&sm_statx_hook);
-    if (rc < 0) {
-        pr_warn("sus_mount: hook_register(__arm64_sys_statx) failed %d - statx keeps returning the real stx_mnt_id\n", rc);
+    if (susfs_kstat_statx_fp_armed()) {
+        SUSFS_LOGI("sus_mount: statx stx_mnt_id rewrite rides kstat FP entries (kretprobes skipped)\n");
     } else {
-        kr_statx_ok = true;
-    }
-    rc = susfs_hook_register(&sm_statx_do_hook);
-    if (rc < 0) {
-        pr_warn("sus_mount: hook_register(do_statx) failed %d - the second statx landing point is not armed\n", rc);
-    } else {
-        kr_statx_do_ok = true;
+        rc = susfs_hook_register(&sm_statx_hook);
+        if (rc < 0) {
+            pr_warn("sus_mount: hook_register(__arm64_sys_statx) failed %d - statx keeps returning the real stx_mnt_id\n", rc);
+        } else {
+            kr_statx_ok = true;
+        }
+        rc = susfs_hook_register(&sm_statx_do_hook);
+        if (rc < 0) {
+            pr_warn("sus_mount: hook_register(do_statx) failed %d - the second statx landing point is not armed\n", rc);
+        } else {
+            kr_statx_do_ok = true;
+        }
     }
     /* Optional too, but it is the ONLY thing that invalidates a record when its
      * filesystem is unmounted, and the numbers the records are keyed by do get
@@ -2428,7 +2537,7 @@ static int sus_mount_register(void)
         pr_warn("sus_mount: hook_register(generic_shutdown_super) failed %d - records are NOT dropped when their filesystem is unmounted, a reused s_dev can match an unrelated mount\n",
                 rc);
     } else {
-        sb_down_ok = true;
+        WRITE_ONCE(sb_down_ok, true);
     }
     /* Optional as well: without it a namespace copied after the enable keeps
      * working for the mount TABLE (identity hides the lines) but fdinfo/statx stay
@@ -2449,9 +2558,10 @@ static int sus_mount_register(void)
         pr_warn("sus_mount: hook_register(attach_recursive_mnt) failed %d - a mount created after the enable is NOT hidden (not marked, no identity recorded)\n",
                 rc);
     } else {
-        kr_newmnt_ok = true;
+        WRITE_ONCE(kr_newmnt_ok, true);
     }
-    mount_registered = true;
+    sus_mount_safe_invalidate();
+    WRITE_ONCE(mount_registered, true);
     mutex_unlock(&sus_mount_ctl_lock);
     return 0;
 }

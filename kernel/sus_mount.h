@@ -12,6 +12,7 @@ struct path;
 
 bool sus_mount_hide_active(void);
 bool sus_mount_path_hidden(const struct path *path);
+void sus_mount_spoof_statx_user(unsigned long ubuf);
 int susfs_sus_mount_init(void);
 void susfs_sus_mount_exit(void);
 

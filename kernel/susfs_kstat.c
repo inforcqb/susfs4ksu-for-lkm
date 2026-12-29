@@ -58,6 +58,7 @@
 #include "susfs_abi.h"
 #include "susfs_log.h"
 #include "sus_path.h"
+#include "sus_mount.h"
 #include "susfs_control.h"
 #include "susfs_dirent.h"
 #include "susfs_helpers.h"
@@ -1649,16 +1650,21 @@ static __nocfi void susfs_kstat_post(long nr, bool compat, const unsigned long *
 		return;
 	case __NR_statx:
 	case COMPAT_STATX_NR:	/* 397 IS the native statx body: same buffer, same mask, 32-bit ptr */
+	{
+		unsigned long sbuf;
 
 		/* The arguments come from the wrapper now - see the note above. */
 		if (!args[4]) {
 			atomic_inc(&c->no_buf);
 			return;
 		}
-		susfs_kstat_spoof_statx(&st,
-			st.compat ? (unsigned long)compat_ptr((u32)args[4]) : args[4],
-			(u32)args[3]);
+		sbuf = st.compat ? (unsigned long)compat_ptr((u32)args[4]) : args[4];
+		susfs_kstat_spoof_statx(&st, sbuf, (u32)args[3]);
+		/* Ride the same FP wrapper for sus_mount's stx_mnt_id rewrite, avoiding
+		 * kretprobe BRK traps on every statx(2) call. */
+		sus_mount_spoof_statx_user(sbuf);
 		return;
+	}
 	case COMPAT_FSTATAT64_NR:
 
 		/* The arguments come from the wrapper now - see the note above. */
@@ -2334,6 +2340,18 @@ static struct kretprobe kr_kstat_statfs = {
 };
 
 static bool kstat_statfs_registered;
+static bool kstat_statx_native_fp_ok;
+static bool kstat_statx_compat_fp_ok;
+
+bool susfs_kstat_statx_fp_armed(void)
+{
+	if (!READ_ONCE(kstat_statx_native_fp_ok))
+		return false;
+	if (susfs_fp_compat_syscall_table() &&
+	    !READ_ONCE(kstat_statx_compat_fp_ok))
+		return false;
+	return true;
+}
 
 int susfs_kstat_init(void)
 {
@@ -2363,6 +2381,10 @@ int susfs_kstat_init(void)
 				h->name, rc);
 			continue;
 		}
+		if (h->nr == __NR_statx)
+			WRITE_ONCE(kstat_statx_native_fp_ok, true);
+		else if (h->nr_compat == COMPAT_STATX_NR)
+			WRITE_ONCE(kstat_statx_compat_fp_ok, true);
 		kstat_hooks_armed++;
 	}
 	if (!kstat_hooks_armed) {
@@ -2410,6 +2432,8 @@ void susfs_kstat_exit(void)
 	int i;
 
 	kstat_maps_disarm();
+	WRITE_ONCE(kstat_statx_native_fp_ok, false);
+	WRITE_ONCE(kstat_statx_compat_fp_ok, false);
 
 	/* Every entry is restored first and the drain runs after all of them: restoring stops new
 	 * callers, and susfs_fp_drain() is what covers a task that already picked one of our wrappers
