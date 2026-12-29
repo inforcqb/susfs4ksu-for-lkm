@@ -15,6 +15,7 @@
 int sus_mount_prefix_commit(char dst[][SUS_MOUNT_KEEP_LEN], int n);
 int sus_mount_prefix_snapshot(char dst[][SUS_MOUNT_KEEP_LEN]);
 int sus_mount_prefix_count(void);
+unsigned int sus_mount_prefix_gen(void);
 bool sus_mount_prefix_match(const char *s);
 const char *sus_mount_prefix_default(void);
 

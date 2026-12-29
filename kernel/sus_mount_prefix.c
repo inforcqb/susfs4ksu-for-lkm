@@ -16,6 +16,7 @@
 
 static char mount_keep[SUS_MOUNT_KEEP_MAX][SUS_MOUNT_KEEP_LEN];
 static int n_mount_keep;
+static unsigned int mount_keep_gen;
 static DEFINE_SPINLOCK(mount_keep_lock);
 static const char mount_keep_default[] = "/data/adb/";
 
@@ -32,6 +33,7 @@ int sus_mount_prefix_commit(char dst[][SUS_MOUNT_KEEP_LEN], int n)
 	if (n > 0)
 		memcpy(mount_keep, dst, (size_t)n * SUS_MOUNT_KEEP_LEN);
 	n_mount_keep = n;
+	WRITE_ONCE(mount_keep_gen, mount_keep_gen + 1);
 	spin_unlock_irqrestore(&mount_keep_lock, flags);
 	return n;
 }
@@ -56,6 +58,11 @@ int sus_mount_prefix_snapshot(char dst[][SUS_MOUNT_KEEP_LEN])
 int sus_mount_prefix_count(void)
 {
 	return READ_ONCE(n_mount_keep);
+}
+
+unsigned int sus_mount_prefix_gen(void)
+{
+	return READ_ONCE(mount_keep_gen);
 }
 
 bool sus_mount_prefix_match(const char *s)
