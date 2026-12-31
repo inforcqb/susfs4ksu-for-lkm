@@ -61,8 +61,14 @@ unsigned long find_kernel_symbol_exact(const char *symbol_name)
 	char *mod = NULL;
 
 	addr = find_kernel_symbol_exact_any(symbol_name);
-	if (!addr || !kr_lookup_fn)
+	if (!addr)
 		return 0;
+
+	/* kallsyms_lookup only adds the module filter: kallrecon already searches the
+	 * kernel's own symbol table, so a missing kallsyms_lookup must not turn every
+	 * lookup into a failure. */
+	if (!kr_lookup_fn)
+		return addr;
 
 	if (!kr_lookup(addr, &mod, buf))
 		return 0;
