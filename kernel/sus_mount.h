@@ -13,4 +13,10 @@ void susfs_sus_mount_exit(void);
 
 void susfs_sus_mount_supercall(void __user **arg);
 
+struct mount;
+struct vfsmount;
+
+/* The vfsmount the kernel uses for @m: KDP shadow on 5.15/6.1, embedded on 6.6/6.12. */
+struct vfsmount *sus_mount_live_mnt(struct mount *m);
+
 #endif /* __SUS_MOUNT_H */

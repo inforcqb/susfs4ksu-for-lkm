@@ -16,6 +16,7 @@
 #include <linux/version.h>
 
 #include "mount.h"
+#include "sus_mount.h"
 #include "sus_mount_view.h"
 
 #define SUS_MOUNT_WALK_MAX_DEPTH 64
@@ -36,7 +37,8 @@ static u32 sus_mount_ptr_cookie(const void *p)
 static void sus_mount_view_fill(struct sus_mount_view *out, struct mount *m,
 				     enum sus_mount_context ctx)
 {
-	struct dentry *root = m->mnt.mnt_root;
+	struct vfsmount *live = sus_mount_live_mnt(m);
+	struct dentry *root = live ? live->mnt_root : NULL;
 	struct inode *inode = root ? d_inode(root) : NULL;
 
 	memset(out, 0, sizeof(*out));
@@ -47,13 +49,13 @@ static void sus_mount_view_fill(struct sus_mount_view *out, struct mount *m,
 		out->parent_id = (int)m->mnt_parent->mnt_id;
 		out->valid_mask |= SUS_MOUNT_V_PARENT;
 	}
-	if (m->mnt.mnt_sb) {
-		out->s_dev = m->mnt.mnt_sb->s_dev;
+	if (live && live->mnt_sb) {
+		out->s_dev = live->mnt_sb->s_dev;
 		out->valid_mask |= SUS_MOUNT_V_DEVID;
 	}
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
-	if (m->mnt.mnt_idmap) {
-		out->idmap_cookie = sus_mount_ptr_cookie(m->mnt.mnt_idmap);
+	if (live && live->mnt_idmap) {
+		out->idmap_cookie = sus_mount_ptr_cookie(live->mnt_idmap);
 		out->valid_mask |= SUS_MOUNT_V_IDMAP_NS;
 	}
 #endif

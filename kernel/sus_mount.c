@@ -208,6 +208,33 @@ module_param_string(su_ctx, param_su_ctx, sizeof(param_su_ctx), 0644);
 
 static u32 su_sid;
 
+/*
+ * Samsung KDP does not use the vfsmount embedded in struct mount.  Every mount
+ * gets a shadow vfsmount, the kernel hands that one out (vfs_create_mount()
+ * returns mount->[0x160], not &mount->mnt), and the embedded copy is left zero
+ * from allocation.  Reading through &mount->mnt therefore yields a vfsmount
+ * whose mnt_root and mnt_sb are NULL - which is what silently skipped every
+ * mount in the scan, and what made d_path() fault on the NULL dentry.
+ *
+ * The shadow pointer sits at mount+0x160, past the end of a stock struct mount.
+ * Treat it as a candidate: only a kernel pointer whose first two words look like
+ * a dentry and a superblock is believed, otherwise fall back to the embedded
+ * copy so this stays correct on a kernel that does not do the shadow trick.
+ */
+struct vfsmount *sus_mount_live_mnt(struct mount *m)
+{
+    struct vfsmount *live;
+
+    if (!m)
+        return NULL;
+    live = READ_ONCE(*(struct vfsmount **)((char *)m + 0x160));
+    if ((unsigned long)live >= 0xffffff8000000000UL &&
+        READ_ONCE(live->mnt_root) &&
+        READ_ONCE(live->mnt_sb))
+        return live;
+    return &m->mnt;
+}
+
 /* The kernel's own mount-id allocator, resolved at init.  Below 6.18 that is the
  * ida:
  *   - mnt_id_ida: `static DEFINE_IDA(mnt_id_ida)` in fs/namespace.c:68 (data
@@ -474,7 +501,7 @@ static void sus_mount_note_id(struct mount *r)
         return;
     shown = sus_mount_shown_id_from(r, SUS_MOUNT_KSU_ID_MIN, sus_mount_path_is_ours);
     if (shown > 0 && shown != (int)r->mnt_id) {
-        sus_mount_idmap_add((int)r->mnt_id, shown, r->mnt.mnt_sb->s_dev);
+        sus_mount_idmap_add((int)r->mnt_id, shown, sus_mount_live_mnt(r)->mnt_sb->s_dev);
         atomic_inc(&n_ident_learned);
     }
 }
@@ -531,13 +558,21 @@ static void sus_mount_learn_ns(struct mnt_namespace *ns)
     while ((r = sus_mount_ns_iter_next(iter))) {
         int shown;
 
+        /* A cursor entry (fs/namespace.c mnt_is_cursor()) sits on the list with
+         * mnt_root == NULL; below 6.12 the walk relies on MNT_CURSOR to keep it out
+         * and that bit is not set on every vendor kernel - measured on a 5.15
+         * Samsung one, where d_path() faulted on the NULL dentry.
+         */
+        if (!sus_mount_live_mnt(r)->mnt_root || !sus_mount_live_mnt(r)->mnt_sb)
+            continue;
+
         if (!sus_mount_is_ours(r, SUS_MOUNT_KSU_ID_MIN, sus_mount_path_is_ours))
             continue;
         if (sus_mount_idmap_shown_for((int)r->mnt_id))
             continue;
         shown = sus_mount_shown_id_from(r, SUS_MOUNT_KSU_ID_MIN, sus_mount_path_is_ours);
         if (shown > 0 && shown != (int)r->mnt_id) {
-            sus_mount_idmap_add((int)r->mnt_id, shown, r->mnt.mnt_sb->s_dev);
+            sus_mount_idmap_add((int)r->mnt_id, shown, sus_mount_live_mnt(r)->mnt_sb->s_dev);
             learned++;
         }
     }
@@ -592,6 +627,14 @@ static int sus_mount_learn_ns_walk(struct mnt_namespace *ns)
     while ((r = sus_mount_ns_iter_next(iter))) {
         int shown;
 
+        /* A cursor entry (fs/namespace.c mnt_is_cursor()) sits on the list with
+         * mnt_root == NULL; below 6.12 the walk relies on MNT_CURSOR to keep it out
+         * and that bit is not set on every vendor kernel - measured on a 5.15
+         * Samsung one, where d_path() faulted on the NULL dentry.
+         */
+        if (!sus_mount_live_mnt(r)->mnt_root || !sus_mount_live_mnt(r)->mnt_sb)
+            continue;
+
         if (seen++ >= SUS_MOUNT_MAX_SCAN)
             break;
         if (!sus_mount_is_ours(r, SUS_MOUNT_KSU_ID_MIN, sus_mount_path_is_ours))
@@ -600,7 +643,7 @@ static int sus_mount_learn_ns_walk(struct mnt_namespace *ns)
             continue;
         shown = sus_mount_shown_id_from(r, SUS_MOUNT_KSU_ID_MIN, sus_mount_path_is_ours);
         if (shown > 0 && shown != (int)r->mnt_id) {
-            sus_mount_idmap_add((int)r->mnt_id, shown, r->mnt.mnt_sb->s_dev);
+            sus_mount_idmap_add((int)r->mnt_id, shown, sus_mount_live_mnt(r)->mnt_sb->s_dev);
             learned++;
         }
     }
@@ -754,8 +797,8 @@ static bool sus_mount_should_record(struct mount *r, char *buf, int buflen, char
     } else {
         if (!pfn_d_path)
             return false;
-        p.mnt = &r->mnt;
-        p.dentry = r->mnt.mnt_root;
+        p.mnt = sus_mount_live_mnt(r);
+        p.dentry = sus_mount_live_mnt(r)->mnt_root;
         dp = sus_mount_d_path(&p, buf, buflen);
         if (IS_ERR_OR_NULL(dp)) {
             atomic_inc(&n_newmnt_pathfail);
@@ -1198,8 +1241,8 @@ static int sus_mount_show_pre(struct kprobe *kp, struct pt_regs *regs)
          * what sus_mount_is_ours() compared. */
         if (mount_dbg && (unsigned int)atomic_inc_return(&n_dbg_logged) <= 40u)
             SUSFS_LOGI("sus_mount: hook: NOT ours id=%d s_dev=%u root=%px devname=%s\n",
-                    r->mnt_id, (unsigned int)r->mnt.mnt_sb->s_dev,
-                    r->mnt.mnt_root, r->mnt_devname ? r->mnt_devname : "none");
+                    r->mnt_id, (unsigned int)sus_mount_live_mnt(r)->mnt_sb->s_dev,
+                    sus_mount_live_mnt(r)->mnt_root, r->mnt_devname ? r->mnt_devname : "none");
         return 0;
     }
     /* domain gate, upstream patch:1561-1585: the su/ksu domain is not
@@ -1825,6 +1868,14 @@ static int sus_mount_scan_ns(struct mnt_namespace *ns, char *buf, unsigned long 
         char *dp;
         int new_id;
 
+        /* A cursor entry (fs/namespace.c mnt_is_cursor()) sits on the list with
+         * mnt_root == NULL; below 6.12 the walk relies on MNT_CURSOR to keep it out
+         * and that bit is not set on every vendor kernel - measured on a 5.15
+         * Samsung one, where d_path() faulted on the NULL dentry.
+         */
+        if (!sus_mount_live_mnt(r)->mnt_root || !sus_mount_live_mnt(r)->mnt_sb)
+            continue;
+
         if (seen++ >= SUS_MOUNT_MAX_SCAN) {
             hit_cap = true;
             break;
@@ -1841,7 +1892,7 @@ static int sus_mount_scan_ns(struct mnt_namespace *ns, char *buf, unsigned long 
          * next namespace (measured: 2000000000 here, 1111 in the zygote's). */
         if ((unsigned int)r->mnt_id >= SUS_MOUNT_KSU_ID_MIN) {
             n_skipped_marked++;
-            sus_mount_idmap_add((int)r->mnt_id, sus_mount_shown_id(r), r->mnt.mnt_sb->s_dev);
+            sus_mount_idmap_add((int)r->mnt_id, sus_mount_shown_id(r), sus_mount_live_mnt(r)->mnt_sb->s_dev);
             sus_mount_ident_add(r, mount_dbg);
             continue;
         }
@@ -1859,8 +1910,8 @@ static int sus_mount_scan_ns(struct mnt_namespace *ns, char *buf, unsigned long 
                 /* meta-overlayfs style: the source is /dev/block/loopNN, so only the
                  * mount point says /data/adb/... .  d_path() of {mnt, mnt_root} is the
                  * mountpoint path show_mountinfo() prints. */
-                mnt_path.mnt = &r->mnt;
-                mnt_path.dentry = r->mnt.mnt_root;
+                mnt_path.mnt = sus_mount_live_mnt(r);
+                mnt_path.dentry = sus_mount_live_mnt(r)->mnt_root;
                 dp = sus_mount_d_path(&mnt_path, buf, PATH_MAX);
                 /* Diagnostic while the matching rule is being validated: the first few
                  * mounts show what d_path() actually renders for them. */
@@ -1902,7 +1953,7 @@ static int sus_mount_scan_ns(struct mnt_namespace *ns, char *buf, unsigned long 
         /* After the id is replaced, exactly like upstream: the climb starts at a
          * mount that now carries a KSU-range id and stops at the first ancestor
          * that does not - i.e. the id mountinfo still prints for the host. */
-        sus_mount_idmap_add(new_id, sus_mount_shown_id(r), r->mnt.mnt_sb->s_dev);
+        sus_mount_idmap_add(new_id, sus_mount_shown_id(r), sus_mount_live_mnt(r)->mnt_sb->s_dev);
         /* And the identity, so the same filesystem mounted in another namespace
          * (where this scan cannot reach) is recognised by the hide hooks. */
         sus_mount_ident_add(r, mount_dbg);

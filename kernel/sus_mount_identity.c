@@ -4,29 +4,40 @@
 #include <linux/dcache.h>
 #include <linux/mount.h>
 #include "mount.h"
+#include "sus_mount.h"
 #include "sus_mount_identity.h"
 #include "sus_mount_identity_logic.h"
 
 void sus_mount_ident_add(struct mount *r, int dbg)
 {
-    struct dentry *root = r->mnt.mnt_root;
+    struct vfsmount *live = sus_mount_live_mnt(r);
+    struct dentry *root;
     const char *devname = r->mnt_devname;
     unsigned long ino;
 
+    if (!live || !live->mnt_sb)
+        return;
+    root = live->mnt_root;
     if (!root || !root->d_inode)
         return;
     ino = root->d_inode->i_ino;
     if (!ino)
         return;
-    sus_mount_ident_add_values(r->mnt.mnt_sb->s_dev, ino,
+    sus_mount_ident_add_values(live->mnt_sb->s_dev, ino,
                               devname, dbg);
 }
 
 bool sus_mount_ident_match(struct mount *r)
 {
-    struct dentry *root = r->mnt.mnt_root;
-    unsigned long ino = (root && root->d_inode) ? root->d_inode->i_ino : 0;
+    struct vfsmount *live = sus_mount_live_mnt(r);
+    struct dentry *root;
+    unsigned long ino;
 
-    return sus_mount_ident_match_values(r->mnt.mnt_sb->s_dev, ino,
+    if (!live || !live->mnt_sb)
+        return false;
+    root = live->mnt_root;
+    ino = (root && root->d_inode) ? root->d_inode->i_ino : 0;
+
+    return sus_mount_ident_match_values(live->mnt_sb->s_dev, ino,
                                        r->mnt_devname);
 }
