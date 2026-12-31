@@ -606,6 +606,16 @@
       "allowed_includes": [],
       "allowed_symbols": []
     },
+    "kernel/susfs_samsung_cred.c": {
+      "layer": "P",
+      "phase": 15,
+      "budget": 0
+    },
+    "kernel/susfs_samsung_cred.h": {
+      "layer": "P",
+      "phase": 7,
+      "budget": 0
+    },
     "kernel/susfs_supercall.c": {
       "layer": "F",
       "phase": 10,
@@ -940,6 +950,7 @@
       "susfs_avc_spoof.h",
       "susfs_supercall.h",
       "susfs_create_gate.h",
+      "susfs_samsung_cred.h",
       "susfs_log.h",
       "susfs_opath.h",
       "susfs_or_entry.h",
