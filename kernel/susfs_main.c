@@ -23,6 +23,7 @@
 #include "sus_map.h"
 #include "sus_mount.h"
 #include "sus_path.h"
+#include "susfs_samsung_cred.h"	/* susfs_samsung_cred_init: the KDP-safe credential pair */
 #include "susfs_avc_spoof.h"
 #include "susfs_control.h"
 #include "susfs_core.h"
@@ -276,6 +277,13 @@ static int __init susfs_init(void)
 
     if (ksu_init_symbol_resolver())
         return -ENODATA;
+
+    /* The credential pair sus_path uses.  On a Samsung kernel the inline get_cred()/
+     * put_cred() write a usecount that KDP keeps at EL2, which is the fault behind the
+     * original S25U panic; this resolves Samsung's own helpers and stays on the inline
+     * pair when they are absent.  Not fatal: the fallback is upstream's behaviour.
+     */
+    susfs_samsung_cred_init();
 
     /* Now that kallsyms lookups work, check the addresses themselves: see imports_guard.c. */
     if (susfs_imports_crosscheck())
