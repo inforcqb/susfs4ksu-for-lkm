@@ -2,7 +2,9 @@
 #ifndef __SUSFS_LSM_HOOK_H
 #define __SUSFS_LSM_HOOK_H
 
+#include <linux/kprobes.h>
 #include <linux/lsm_hooks.h>
+#include <linux/ptrace.h>
 #include <linux/stddef.h>
 #include <linux/version.h>
 
@@ -12,6 +14,14 @@
 #define KSU_LSM_HOOK_HEADS_TYPE struct security_hook_heads
 #endif
 
+struct ksu_lsm_hook;
+
+/* The per-hook decision for the Samsung kprobe path: it runs the hook's own replacement
+ * (through its exact LSM type, so kCFI is satisfied) and answers what the dispatcher should
+ * return, 0 meaning "no opinion, run the real chain".  Defined next to the replacement it
+ * calls - sus_path.c - because that is the only place the exact type is in scope. */
+typedef int (*susfs_lsm_kprobe_fn)(struct ksu_lsm_hook *hook, struct pt_regs *regs);
+
 struct ksu_lsm_hook {
     const char *head_name;
     const char *target_name;
@@ -20,6 +30,19 @@ struct ksu_lsm_hook {
     void *replacement;
     void *original;
     struct security_hook_list *entry;
+    /* Samsung (RKP): the hook is installed as a kprobe on the LSM implementation/security
+     * dispatcher instead of by rewriting the hook list, so the object carries the probe and
+     * its decision function.  See lsm_hook.c.
+     */
+    struct kprobe kp;
+    susfs_lsm_kprobe_fn kprobe_fn;
+    /* The symbol the probe is actually placed on.  NULL means the hook's own
+     * `security_<member>()` dispatcher; a name means the LSM implementation (or the VFS
+     * function that calls it).  CONFIG_LTO_CLANG_FULL inlines the small dispatchers into
+     * their callers and leaves the out-of-line copy unreferenced, so a probe on the
+     * dispatcher arms and never fires - see lsm_kprobe_install_one() in lsm_hook.c.
+     */
+    const char *probe_name;
     /* true = INSERT our own hook instead of overwriting the slot of an entry resolved by
      * symbol name (see lsm_hook.c).  Nothing is resolved by name, so target_name stays
      * unused, and what happens depends on the version:
@@ -67,6 +90,50 @@ struct ksu_lsm_hook {
         .replacement = (void *)(replacement_fn), .insert = true,                              \
     }
 
+/* Same insert shape, reached with a kprobe instead of a rewritten hook list.  The kprobe
+ * target is built from head_name ("security_<member>") unless probe_name overrides it.
+ * The parameter is `kfn` and not `kprobe_fn`: the preprocessor replaces a parameter wherever
+ * its token appears, and the designator `.kprobe_fn` in the body would then have its name
+ * substituted by the argument instead of naming the field.
+ */
+#define KSU_LSM_HOOK_INSERT_KPROBE(member, replacement_fn, kfn)                              \
+    {                                                                                        \
+        .head_name = #member, .head_offset = offsetof(KSU_LSM_HOOK_HEADS_TYPE, member),       \
+        .hook_offset = offsetof(struct security_hook_list, hook.member),                      \
+        .replacement = (void *)(replacement_fn), .insert = true,                              \
+        .kprobe_fn = (kfn),                                                                   \
+    }
+
+/* Same as KSU_LSM_HOOK_INSERT_KPROBE, but the probe sits on `probe` instead of on the
+ * dispatcher named by `member`.  The decision function still has to match the LSM hook
+ * type, and it reads its arguments from the registers of the *probed* function - the two
+ * agree only where the caller passes the same value in the same register, so every site
+ * has to be checked by hand.
+ */
+#define KSU_LSM_HOOK_INSERT_KPROBE_AT(member, probe, replacement_fn, kfn)                    \
+    {                                                                                        \
+        .head_name = #member, .head_offset = offsetof(KSU_LSM_HOOK_HEADS_TYPE, member),       \
+        .hook_offset = offsetof(struct security_hook_list, hook.member),                      \
+        .replacement = (void *)(replacement_fn), .insert = true,                              \
+        .kprobe_fn = (kfn), .probe_name = (probe),                                            \
+    }
+
+/* Whether the hook is installed by whichever carrier this build uses.  The Samsung kprobe
+ * path leaves .entry NULL, so callers that used to test .entry alone left their probe behind.
+ */
+static inline bool ksu_lsm_hook_live(const struct ksu_lsm_hook *hook)
+{
+    return hook->entry || hook->kp.addr;
+}
+
+/* The address this hook is actually installed at, for logs: the probed function on the
+ * Samsung kprobe path, the hook-list node (or patched slot) on the other.
+ */
+static inline const void *susfs_lsm_hook_target(const struct ksu_lsm_hook *hook)
+{
+    return hook->kp.addr ? (const void *)hook->kp.addr : (const void *)hook->entry;
+}
+
 /* Runtime patching of existing LSM hook slots (workaround for out-of-tree modules; the normal
  * path is security_add_hooks()), made coherent by text patching + RCU synchronization. */
 
@@ -83,5 +150,12 @@ void ksu_lsm_hook_exit(void);
  * from 6.12) is resolvable on this kernel.  The layer table makes lsm_hook fatal: without it no
  * sus_path/LSM layer can be inserted, so the module would load but apply nothing. */
 bool ksu_lsm_hook_ready(void);
+
+/* Deliveries the kprobe carrier actually saw, and the one-shot answer to "is it called at
+ * all on this kernel": 1 fires, 0 registered but never called, -1 no answer (the check
+ * could not run, or this build/kernel uses the hook-list carrier instead).
+ */
+unsigned int ksu_lsm_hit_count(void);
+int ksu_lsm_selfcheck(void);
 
 #endif

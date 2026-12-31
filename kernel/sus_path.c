@@ -51,6 +51,7 @@
 #include <linux/proc_fs.h>	/* proc_create() for /proc/susfs_path */
 #include <linux/seq_file.h>	/* single_open()/seq_write() for the same node */
 #include <linux/version.h>	/* LINUX_VERSION_CODE: the setxattr hook's first argument */
+#include <linux/ptrace.h>	/* struct pt_regs for the Samsung LSM kprobe carrier */
 #include "susfs_abi.h"
 #include "susfs_log.h"
 #include "sus_path_match.h"
@@ -1164,6 +1165,33 @@ static int sus_path_lsm_readlink(struct dentry *dentry);
 #define SUS_LSM_PASS_ORIG(hook, member, ...) do { } while (0)
 #endif
 
+/* Samsung (RKP): a hook here is a kprobe on the hook's LSM implementation (see lsm_hook.c),
+ * so each replacement needs a decision function for the probe to call.  The call names the
+ * replacement directly - not through a cast - so kCFI sees exactly the type the static_asserts
+ * below proved correct, and the argument registers are handed over unchanged.  `name` only
+ * exists to keep the generated symbol short.  The probe metadata is compiled in on every
+ * build; lsm_hook.c picks the kprobe carrier at run time on RKP kernels (or when built with
+ * SUSFS_SAMSUNG_NO_PATCH_TEXT=1) and keeps the hook-list route otherwise.
+ */
+#define SUS_PATH_KPROBE(name, fn, ...)                                                  \
+	static int sus_path_kp_##name(struct ksu_lsm_hook *hook, struct pt_regs *regs)      \
+	{                                                                                   \
+		(void)hook;                                                                     \
+		return fn(__VA_ARGS__);                                                         \
+	}
+/* Probe the LSM implementation, not the dispatcher.  With FULL LTO the small security_*
+ * dispatchers are inlined into every caller, so the out-of-line copy survives only because it
+ * has external linkage and a probe on it arms and then never fires (measured: 11 of 14 on a
+ * 5.15 Samsung image).  The dispatch loop that gets inlined ends in an indirect call to the
+ * LSM implementation, and LTO cannot inline that away - selinux_<member> is always reached.
+ * The decision function is unchanged; only the registers it reads are, and those are written
+ * at the SUS_PATH_KPROBE site.
+ */
+#define SUS_PATH_LSM_INSERT_AT(member, probe, replacement_fn, name)                      \
+	KSU_LSM_HOOK_INSERT_KPROBE_AT(member, probe, replacement_fn, sus_path_kp_##name)
+#define SUS_PATH_LSM_INSERT(member, replacement_fn, name)                               \
+	KSU_LSM_HOOK_INSERT_KPROBE(member, replacement_fn, sus_path_kp_##name)
+
 static_assert(__builtin_types_compatible_p(LSM_HOOK_FN_TYPE(inode_getattr),
 					   typeof(&sus_path_inode_getattr)),
 	      "inode_getattr hook signature mismatch");
@@ -1205,17 +1233,27 @@ static_assert(__builtin_types_compatible_p(LSM_HOOK_FN_TYPE(inode_link),
 					   typeof(&sus_path_inode_link)),
 	      "inode_link hook signature mismatch");
 
+SUS_PATH_KPROBE(inode_unlink, sus_path_inode_unlink,
+		(struct inode *)regs->regs[0], (struct dentry *)regs->regs[1]);
+SUS_PATH_KPROBE(inode_rmdir, sus_path_inode_rmdir,
+		(struct inode *)regs->regs[0], (struct dentry *)regs->regs[1]);
+SUS_PATH_KPROBE(inode_rename, sus_path_inode_rename,
+		(struct inode *)regs->regs[0], (struct dentry *)regs->regs[1],
+		(struct inode *)regs->regs[2], (struct dentry *)regs->regs[3]);
+SUS_PATH_KPROBE(inode_link, sus_path_inode_link,
+		(struct dentry *)regs->regs[0], (struct inode *)regs->regs[1],
+		(struct dentry *)regs->regs[2]);
 static struct ksu_lsm_hook sus_path_unlink_hook =
-	KSU_LSM_HOOK_INSERT(inode_unlink, (void *)sus_path_inode_unlink);
+	SUS_PATH_LSM_INSERT_AT(inode_unlink, "selinux_inode_unlink", sus_path_inode_unlink, inode_unlink);
 
 static struct ksu_lsm_hook sus_path_rmdir_hook =
-	KSU_LSM_HOOK_INSERT(inode_rmdir, (void *)sus_path_inode_rmdir);
+	SUS_PATH_LSM_INSERT_AT(inode_rmdir, "selinux_inode_rmdir", sus_path_inode_rmdir, inode_rmdir);
 
 static struct ksu_lsm_hook sus_path_rename_hook =
-	KSU_LSM_HOOK_INSERT(inode_rename, (void *)sus_path_inode_rename);
+	SUS_PATH_LSM_INSERT_AT(inode_rename, "selinux_inode_rename", sus_path_inode_rename, inode_rename);
 
 static struct ksu_lsm_hook sus_path_link_hook =
-	KSU_LSM_HOOK_INSERT(inode_link, (void *)sus_path_inode_link);
+	SUS_PATH_LSM_INSERT_AT(inode_link, "selinux_inode_link", sus_path_inode_link, inode_link);
 
 /* ---- metadata and attribute operations ----
  *
@@ -1250,22 +1288,50 @@ static struct ksu_lsm_hook sus_path_link_hook =
 #define SUS_XATTR_MNT_ID_DECL	struct mnt_idmap *idmap,
 #define SUS_XATTR_MNT_ID_TYPE	struct mnt_idmap *,
 #define SUS_XATTR_MNT_ID_ARG	idmap,
+#define SUS_XATTR_HAS_MNT_ID	1
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
 #define SUS_XATTR_MNT_ID_DECL	struct user_namespace *mnt_userns,
 #define SUS_XATTR_MNT_ID_TYPE	struct user_namespace *,
 #define SUS_XATTR_MNT_ID_ARG	mnt_userns,
+#define SUS_XATTR_HAS_MNT_ID	1
 #else	/* before idmapped mounts the hook never received an id mapping */
 #define SUS_XATTR_MNT_ID_DECL
 #define SUS_XATTR_MNT_ID_TYPE
 #define SUS_XATTR_MNT_ID_ARG
+#define SUS_XATTR_HAS_MNT_ID	0
 #endif
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
 #define SUS_SETATTR_MNT_ID_DECL	struct mnt_idmap *idmap,
 #define SUS_SETATTR_MNT_ID_ARG	idmap,
+#define SUS_SETATTR_HAS_MNT_ID	1
 #else
 #define SUS_SETATTR_MNT_ID_DECL
 #define SUS_SETATTR_MNT_ID_ARG
+#define SUS_SETATTR_HAS_MNT_ID	0
+#endif
+
+#if SUS_SETATTR_HAS_MNT_ID
+#define SUS_SETATTR_KP_ARGS							\
+	(void *)regs->regs[0], (struct dentry *)regs->regs[1], (struct iattr *)regs->regs[2]
+#else
+#define SUS_SETATTR_KP_ARGS							\
+	(struct dentry *)regs->regs[0], (struct iattr *)regs->regs[1]
+#endif
+
+#if SUS_XATTR_HAS_MNT_ID
+#define SUS_XATTR_KP_ARGS							\
+	(void *)regs->regs[0], (struct dentry *)regs->regs[1],			\
+	(const char *)regs->regs[2], (const void *)regs->regs[3],		\
+	(size_t)regs->regs[4], (int)regs->regs[5]
+#define SUS_REMOVEXATTR_KP_ARGS							\
+	(void *)regs->regs[0], (struct dentry *)regs->regs[1], (const char *)regs->regs[2]
+#else
+#define SUS_XATTR_KP_ARGS							\
+	(struct dentry *)regs->regs[0], (const char *)regs->regs[1],		\
+	(const void *)regs->regs[2], (size_t)regs->regs[3], (int)regs->regs[4]
+#define SUS_REMOVEXATTR_KP_ARGS							\
+	(struct dentry *)regs->regs[0], (const char *)regs->regs[1]
 #endif
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
@@ -1405,35 +1471,55 @@ static_assert(__builtin_types_compatible_p(LSM_HOOK_FN_TYPE(path_notify),
 					   typeof(&sus_path_path_notify)),
 	      "path_notify hook signature mismatch");
 
+SUS_PATH_KPROBE(sb_statfs, sus_path_sb_statfs,
+		(struct dentry *)regs->regs[0]);
+SUS_PATH_KPROBE(inode_setattr, sus_path_inode_setattr,
+		SUS_SETATTR_KP_ARGS);
+SUS_PATH_KPROBE(inode_getxattr, sus_path_inode_getxattr,
+		(struct dentry *)regs->regs[0], (const char *)regs->regs[1]);
+SUS_PATH_KPROBE(inode_listxattr, sus_path_inode_listxattr,
+		(struct dentry *)regs->regs[0]);
+SUS_PATH_KPROBE(inode_setxattr, sus_path_inode_setxattr,
+		SUS_XATTR_KP_ARGS);
+SUS_PATH_KPROBE(inode_removexattr, sus_path_inode_removexattr,
+		SUS_REMOVEXATTR_KP_ARGS);
+SUS_PATH_KPROBE(path_notify, sus_path_path_notify,
+		(const struct path *)regs->regs[0], (u64)regs->regs[1],
+		(unsigned int)regs->regs[2]);
 static struct ksu_lsm_hook sus_path_statfs_hook =
-	KSU_LSM_HOOK_INSERT(sb_statfs, (void *)sus_path_sb_statfs);
+	SUS_PATH_LSM_INSERT_AT(sb_statfs, "selinux_sb_statfs", sus_path_sb_statfs, sb_statfs);
 
 static struct ksu_lsm_hook sus_path_setattr_hook =
-	KSU_LSM_HOOK_INSERT(inode_setattr, (void *)sus_path_inode_setattr);
+	SUS_PATH_LSM_INSERT_AT(inode_setattr, "selinux_inode_setattr", sus_path_inode_setattr, inode_setattr);
 
 static struct ksu_lsm_hook sus_path_getxattr_hook =
-	KSU_LSM_HOOK_INSERT(inode_getxattr, (void *)sus_path_inode_getxattr);
+	SUS_PATH_LSM_INSERT_AT(inode_getxattr, "selinux_inode_getxattr", sus_path_inode_getxattr, inode_getxattr);
 
 static struct ksu_lsm_hook sus_path_listxattr_hook =
-	KSU_LSM_HOOK_INSERT(inode_listxattr, (void *)sus_path_inode_listxattr);
+	SUS_PATH_LSM_INSERT_AT(inode_listxattr, "selinux_inode_listxattr", sus_path_inode_listxattr, inode_listxattr);
 
 static struct ksu_lsm_hook sus_path_setxattr_hook =
-	KSU_LSM_HOOK_INSERT(inode_setxattr, (void *)sus_path_inode_setxattr);
+	SUS_PATH_LSM_INSERT_AT(inode_setxattr, "selinux_inode_setxattr", sus_path_inode_setxattr, inode_setxattr);
 
 static struct ksu_lsm_hook sus_path_removexattr_hook =
-	KSU_LSM_HOOK_INSERT(inode_removexattr, (void *)sus_path_inode_removexattr);
+	SUS_PATH_LSM_INSERT_AT(inode_removexattr, "selinux_inode_removexattr", sus_path_inode_removexattr, inode_removexattr);
 
 static struct ksu_lsm_hook sus_path_notify_hook =
-	KSU_LSM_HOOK_INSERT(path_notify, (void *)sus_path_path_notify);
+	SUS_PATH_LSM_INSERT_AT(path_notify, "selinux_path_notify", sus_path_path_notify, path_notify);
 
+SUS_PATH_KPROBE(inode_getattr, sus_path_inode_getattr, (const struct path *)regs->regs[0]);
+SUS_PATH_KPROBE(inode_permission, sus_path_inode_permission,
+		(struct inode *)regs->regs[0], (int)regs->regs[1]);
+SUS_PATH_KPROBE(inode_readlink, sus_path_lsm_readlink,
+		(struct dentry *)regs->regs[0]);
 static struct ksu_lsm_hook sus_path_getattr_hook =
-	KSU_LSM_HOOK_INSERT(inode_getattr, (void *)sus_path_inode_getattr);
+	SUS_PATH_LSM_INSERT_AT(inode_getattr, "selinux_inode_getattr", sus_path_inode_getattr, inode_getattr);
 
 static struct ksu_lsm_hook sus_path_perm_hook =
-	KSU_LSM_HOOK_INSERT(inode_permission, (void *)sus_path_inode_permission);
+	SUS_PATH_LSM_INSERT_AT(inode_permission, "selinux_inode_permission", sus_path_inode_permission, inode_permission);
 
 static struct ksu_lsm_hook sus_path_readlink_hook =
-	KSU_LSM_HOOK_INSERT(inode_readlink, (void *)sus_path_lsm_readlink);
+	SUS_PATH_LSM_INSERT_AT(inode_readlink, "selinux_inode_readlink", sus_path_lsm_readlink, inode_readlink);
 
 static atomic_t n_enoent_getattr = ATOMIC_INIT(0);
 static atomic_t n_enoent_perm = ATOMIC_INIT(0);
@@ -3322,7 +3408,8 @@ bool sus_path_lsm_active(void)
 {
 	return sus_path_lookup_file_hooked || sus_path_lookup_hooked ||
 	       sus_path_openat_hooked || sus_path_open_hooked ||
-	       (sus_path_getattr_hook.entry && sus_path_perm_hook.entry);
+	       (ksu_lsm_hook_live(&sus_path_getattr_hook) &&
+		ksu_lsm_hook_live(&sus_path_perm_hook));
 }
 
 int sus_path_init(void)
@@ -3408,7 +3495,7 @@ int sus_path_init(void)
             return rc;
         }
         SUSFS_LOGI("sus_path: getattr hook inserted ahead of the chain (node %px)\n",
-                (void *)sus_path_getattr_hook.entry);
+                (void *)susfs_lsm_hook_target(&sus_path_getattr_hook));
 
         rc = susfs_hook_register(&sus_path_reg_perm_hook);
         if (rc < 0) {
@@ -3419,7 +3506,7 @@ int sus_path_init(void)
             return rc;
         }
         SUSFS_LOGI("sus_path: perm hook inserted ahead of the chain (node %px)\n",
-                (void *)sus_path_perm_hook.entry);
+                (void *)susfs_lsm_hook_target(&sus_path_perm_hook));
 
         /* Name-based and metadata operations: without these an app that can write the parent directory
          * can delete or rename a hidden file, and a hidden file can still be probed or modified through
@@ -3449,7 +3536,7 @@ int sus_path_init(void)
                             extra[i]->name, rc);
                 } else {
                     SUSFS_LOGI("sus_path: %s hook inserted ahead of the chain (node %px)\n",
-                            extra[i]->name, (void *)extra[i]->lsm->entry);
+                            extra[i]->name, (void *)susfs_lsm_hook_target(extra[i]->lsm));
                 }
             }
             if (n_lsm_ext_fail)
@@ -3556,7 +3643,7 @@ void sus_path_exit(void)
         susfs_hook_unregister(&sus_path_open_vfs);
         sus_path_open_hooked = false;
     }
-    if (sus_path_perm_hook.entry)
+    if (ksu_lsm_hook_live(&sus_path_perm_hook))
         susfs_hook_unregister(&sus_path_reg_perm_hook);
     {
         struct susfs_hook *extra[] = {
@@ -3571,11 +3658,11 @@ void sus_path_exit(void)
         int i;
 
         for (i = 0; i < (int)ARRAY_SIZE(extra); i++) {
-            if (extra[i]->lsm->entry)
+            if (ksu_lsm_hook_live(extra[i]->lsm))
                 susfs_hook_unregister(extra[i]);
         }
     }
-    if (sus_path_getattr_hook.entry)
+    if (ksu_lsm_hook_live(&sus_path_getattr_hook))
         susfs_hook_unregister(&sus_path_reg_getattr_hook);
 
     kvfree(dirent_tmp);

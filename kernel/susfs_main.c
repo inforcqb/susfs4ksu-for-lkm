@@ -314,6 +314,20 @@ static int __init susfs_init(void)
         }
     }
 
+    /* The layers above report whether their carrier installed; per-layer counters in their
+     * own nodes report whether it ran, except for the LSM carrier, which has no node of its
+     * own.  Ask once here so the answer belongs to the boot that produced it.
+     */
+    {
+        int selfcheck = ksu_lsm_selfcheck();
+
+        if (selfcheck > 0)
+            SUSFS_LOGI("lsm_hook: self check: the carrier runs (%u hit(s))\n",
+                    ksu_lsm_hit_count());
+        else if (selfcheck == 0)
+            pr_warn("lsm_hook: self check: armed but never called, the carrier is inert here\n");
+    }
+
     susfs_hook_map_report();
 
     /* Registered last and undone implicitly: these are entries in sus_path's table, which

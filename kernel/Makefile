@@ -26,6 +26,13 @@ susfs_guard_lkm-objs += kallrecon/lib/core.o kallrecon/lib/access.o kallrecon/li
 susfs_guard_lkm-objs += HooKern/hk.o HooKern/hk_ksym.o HooKern/hk_patch.o HooKern/hk_flush.o \
               HooKern/hk_inline.o
 
+# Samsung (RKP) LSM carrier selection: 1 forces the kprobe carrier (the Samsung fork's
+# SUSFS_SAMSUNG_NO_PATCH_TEXT default), 0 forces the upstream hook-list/static-call route,
+# and -1 (the default here) uses the kprobe carrier only when the running kernel exposes
+# RKP (rkp_started), so ordinary GKI kernels keep the existing route.
+SUSFS_SAMSUNG_NO_PATCH_TEXT ?= -1
+ccflags-y += -DSUSFS_SAMSUNG_NO_PATCH_TEXT=$(SUSFS_SAMSUNG_NO_PATCH_TEXT)
+
 # HooKern hook engine (patch + inline for the s_show/m_show experiment).
 ccflags-y += -I$(src)/HooKern
 ccflags-y += -DHK_NO_KPROBE -DHK_NO_KRETPROBE -DHK_NO_PTR -DHK_NO_SIGHOOK -DHK_NO_REDIR
