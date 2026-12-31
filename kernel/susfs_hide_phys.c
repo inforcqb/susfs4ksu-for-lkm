@@ -13,6 +13,7 @@
 #include "susfs_kprobe.h"
 #include "susfs_hook_engine.h"
 #include "susfs_hooks.h"
+#include "susfs_rkp.h"
 #include "susfs_hide_data.h"
 #include "susfs_hide_policy.h"
 #include "susfs_hide_phys.h"
@@ -181,7 +182,8 @@ static struct kprobe kp_m_show = { .pre_handler = hide_syms_m_show_pre };
 
 static int __nocfi noinline hide_syms_resolve_show(struct kprobe *kp,
 		const char *table_name, const char *symbol_name,
-		const struct seq_operations **table_out)
+		const struct seq_operations **table_out,
+		unsigned long *entry_out)
 {
 	const struct seq_operations *op;
 	unsigned long addr = find_kernel_symbol_exact(table_name);
@@ -189,6 +191,8 @@ static int __nocfi noinline hide_syms_resolve_show(struct kprobe *kp,
 	u32 insn;
 
 	*table_out = NULL;
+	if (entry_out)
+		*entry_out = 0;
 	if (!addr)
 		return -ENOENT;
 	op = (const struct seq_operations *)addr;
@@ -217,6 +221,11 @@ static int __nocfi noinline hide_syms_resolve_show(struct kprobe *kp,
 				table_name, (void *)show, (void *)target);
 	}
 
+	/* The RKP branch route needs the real function entry (including its
+	 * landing pad), not the post-pad probe address below. */
+	if (entry_out)
+		*entry_out = target;
+
 	/* The indirect call that reaches this function is BTI-checked.  A kprobe
 	 * breakpoint placed on the first instruction would overwrite the `bti c`
 	 * landing pad and turn every seq_read() of the file into a BTI fault.
@@ -236,6 +245,7 @@ static int __nocfi noinline hide_syms_resolve_show(struct kprobe *kp,
 
 int susfs_hide_phys_init(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 {
+	unsigned long s_entry = 0, m_entry = 0;
 	int rc;
 
 	/* No retry path exists for this layer today (it is armed once, from the layer table).  If one
@@ -243,7 +253,7 @@ int susfs_hide_phys_init(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 	 * again: on the identity path susfs_kp_forget_addr() leaves neither .addr nor .symbol_name
 	 * set, and the kernel answers -EINVAL for that combination (see susfs_kprobe.h). */
 	rc = hide_syms_resolve_show(&kp_s_show, "kallsyms_op", "s_show",
-			&kallsyms_op_target);
+			&kallsyms_op_target, &s_entry);
 	if (rc) {
 		/* Identity resolution failed: the table is not there, or its .show is not the body of a
 		 * function named s_show (see hide_syms_resolve_show()).  Register BY NAME instead of
@@ -258,7 +268,8 @@ int susfs_hide_phys_init(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 		kp_s_show.symbol_name = "s_show";
 	}
 	{
-		hide_s_addr = (unsigned long)kp_s_show.addr;
+		hide_s_addr = (susfs_rkp_active() && s_entry) ?
+				s_entry : (unsigned long)kp_s_show.addr;
 		susfs_hook_override("s_show", hide_s_addr);
 		rc = susfs_hook_register_assign(s_hook,
 						SUSFS_HOOK_BACKEND_INLINE);
@@ -273,7 +284,7 @@ int susfs_hide_phys_init(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 	}
 	/* Separate probe, separate failure: hiding symbol names and hiding module entries are independent. */
 	rc = hide_syms_resolve_show(&kp_m_show, "modules_op", "m_show",
-			&modules_op_target);
+			&modules_op_target, &m_entry);
 	if (rc) {
 		/* Fail closed: a name-only fallback would arm an unvalidated function and
 		 * cannot tell /proc/modules' m_show from another same-named callback. */
@@ -282,7 +293,8 @@ int susfs_hide_phys_init(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 		SUSFS_LOGI("susfs_hide_syms: modules_op.show could not be validated (%d) - NOT arming m_show; /proc/modules keeps listing the hidden modules\n",
 				rc);
 	} else {
-		hide_m_addr = (unsigned long)kp_m_show.addr;
+		hide_m_addr = (susfs_rkp_active() && m_entry) ?
+				m_entry : (unsigned long)kp_m_show.addr;
 		susfs_hook_override("m_show", hide_m_addr);
 		rc = susfs_hook_register_assign(m_hook,
 						SUSFS_HOOK_BACKEND_INLINE);
