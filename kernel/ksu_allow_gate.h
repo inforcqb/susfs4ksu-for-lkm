@@ -90,5 +90,6 @@ static inline bool susfs_control_visible(void)
 }
 
 int susfs_ksu_allow_gate_init(void);
+void susfs_ksu_allow_gate_exit(void);
 
 #endif /* __SUSFS_KSU_ALLOW_GATE_H */
