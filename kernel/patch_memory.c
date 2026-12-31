@@ -10,6 +10,7 @@
 #include "patch_memory.h"
 #include "susfs_log.h"
 #include "symbol_resolver.h"
+#include "susfs_rkp.h"
 #include <linux/cpumask.h>
 #include <linux/gfp.h>
 #include <linux/uaccess.h>
@@ -177,6 +178,18 @@ static int ksu_patch_text_cb(void *arg)
     return ret;
 }
 
+/* Samsung RKP: the pages this would write (kernel text, and the rodata holding the LSM hook
+ * list and sys_call_table) are protected at EL2.  The fixmap mapping in ksu_patch_text_nosync()
+ * replaces only the stage-1 attributes, so the stage-2 permission still applies to the physical
+ * page and the store takes an EL2 fault - measured on Exynos as a hard panic, not a failed write.
+ *
+ * One shape still works there, and it is the one most callers use: an 8-byte function-pointer
+ * slot.  It is not written at all - the function the slot points at gets a branch instead - so the
+ * slot stays read-only and every caller, the table included, reaches the replacement.  This is the
+ * forwarding the KernelSU tree does in its own patch_memory.c, which is where this file came from,
+ * and keeping it here is what lets the callers above stay untouched on a Samsung target. */
+static DEFINE_MUTEX(susfs_patch_text_lock);
+
 int ksu_patch_text(void *dst, void *src, size_t len, int flags)
 {
     struct patch_text_info info = {
@@ -186,7 +199,46 @@ int ksu_patch_text(void *dst, void *src, size_t len, int flags)
         .cpu_count = ATOMIC_INIT(0),
         .flags = flags,
     };
-    return stop_machine(ksu_patch_text_cb, &info, cpu_online_mask);
+    int ret;
+
+    if (susfs_rkp_active()) {
+        if (len == sizeof(void *))
+            return susfs_rkp_branch_patch(dst, src);
+        /* Only a function-pointer slot has a route here; anything else takes the EL2 fault. */
+        pr_warn("patch_text: refusing a %zu-byte write on an RKP target: dst=0x%lx flags=0x%x\n",
+                len, (unsigned long)dst, flags);
+        return -EOPNOTSUPP;
+    }
+
+    /* One implementation per kernel.  aarch64_insn_patch_text is what HooKern already writes
+     * through and what the branch route above resolves; when this kernel's kallsyms carries it,
+     * use it rather than a second copy of the fixmap sequence.  The path below stays for a kernel
+     * that does not.
+     */
+    ret = susfs_kernel_insn_patch(dst, src, len);
+    if (ret != -EOPNOTSUPP)
+        return ret;
+
+    /* stop_machine() keeps the other CPUs from executing the word being written; it does not
+     * keep two patchers apart, and the fixmap slot they both go through is one address.  Callers
+     * only share the RKP path's lock (susfs_rkp.c), so the table path needs its own.  Nothing
+     * here runs in atomic context: every install comes from module load or from the supercall
+     * handler.
+     */
+    mutex_lock(&susfs_patch_text_lock);
+    ret = stop_machine(ksu_patch_text_cb, &info, cpu_online_mask);
+    mutex_unlock(&susfs_patch_text_lock);
+    return ret;
+}
+
+/* See patch_memory.h.  The out-parameter exists because only the caller knows where it saved the
+ * original pointer; the router above has nowhere to publish the stub. */
+int susfs_patch_text_slot(void *dst, void *src, void **callthru)
+{
+    if (susfs_rkp_active())
+        return susfs_rkp_branch_patch_callthru(dst, src, callthru);
+
+    return ksu_patch_text(dst, src, sizeof(void *), KSU_PATCH_TEXT_FLUSH_DCACHE);
 }
 
 /* Scan [start, start+size) for a BL whose target equals `target`; returns the first match, or NULL. */

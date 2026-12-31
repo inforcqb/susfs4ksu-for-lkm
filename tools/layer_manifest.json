@@ -916,6 +916,23 @@
       "layer": "D",
       "phase": 18,
       "budget": 0
+    },
+    "kernel/susfs_rkp.c": {
+      "layer": "P",
+      "phase": 15,
+      "budget": 0,
+      "allowed_includes": [],
+      "allowed_symbols": []
+    },
+    "kernel/susfs_rkp.h": {
+      "layer": "P",
+      "phase": 7,
+      "budget": 0
+    },
+    "kernel/susfs_arm64.h": {
+      "layer": "P",
+      "phase": 7,
+      "budget": 0
     }
   },
   "header_contract": {
@@ -981,7 +998,9 @@
       "sus_mount_identity_logic.h",
       "sus_mount_identity_view.h",
       "sus_mount_identity_data.h",
-      "sus_mount_identity_values.h"
+      "sus_mount_identity_values.h",
+      "susfs_rkp.h",
+      "susfs_arm64.h"
     ]
   }
 }
