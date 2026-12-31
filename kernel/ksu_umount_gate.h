@@ -104,5 +104,6 @@ static inline bool susfs_is_current_proc_umounted(void)
 }
 
 int susfs_ksu_umount_gate_init(void);
+void susfs_ksu_umount_gate_exit(void);
 
 #endif /* __SUSFS_KSU_UMOUNT_GATE_H */
