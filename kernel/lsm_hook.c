@@ -34,18 +34,246 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>		/* copy_from_kernel_nofault() - ksu_lsm_read_ptr() is used by BOTH version paths, so this include is not gated */
 #include <linux/version.h>		/* LINUX_VERSION_CODE for the gates below (do not rely on a transitive include) */
+#include <linux/namei.h>		/* kern_path() - ksu_lsm_selfcheck() walks one path */
+#include <linux/percpu.h>		/* this_cpu_inc() - kprobe deliveries are counted per CPU */
+#include <linux/cpumask.h>		/* for_each_possible_cpu() */
+#include <linux/ptrace.h>		/* struct pt_regs / pstate for the kprobe carrier */
+#include <linux/kallsyms.h>		/* KSYM_SYMBOL_LEN, to name the probed function */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+#include <linux/static_call.h>		/* __static_call_update() - EXPORT_SYMBOL_GPL */
+#include <linux/static_call_types.h>	/* struct static_call_key */
+#include <linux/lsm_count.h>		/* MAX_LSM_COUNT = the slots each hook has */
+#endif
+#ifdef CONFIG_ARM64
+#include <asm/cpufeature.h>	/* system_supports_address_auth() */
+#include <asm/cputype.h>	/* read_cpuid(ID_AA64ISAR1_EL1) */
+#endif
 
 #include "symbol_resolver.h"
 #include "btf_layout.h"
 #include "lsm_hook.h"
 #include "patch_memory.h"
 #include "susfs_log.h"
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
-#include <linux/static_call.h>		/* __static_call_update() - EXPORT_SYMBOL_GPL */
-#include <linux/static_call_types.h>	/* struct static_call_key */
-#include <linux/lsm_count.h>		/* MAX_LSM_COUNT = the slots each hook has */
-#include <linux/kallsyms.h>		/* KSYM_SYMBOL_LEN, to name the target function */
+#include "susfs_kprobe.h"
+
+/* Samsung (RKP) target selection.
+ *
+ * SUSFS_SAMSUNG_NO_PATCH_TEXT=1 forces the kprobe carrier (the Samsung LKM fork's default),
+ * =0 forces the upstream hook-list/static-call route, and any other value / undefined uses
+ * the kprobe carrier only when the kernel exposes RKP (rkp_started in kallsyms).  The
+ * default in kernel/Makefile is -1 (auto), so ordinary GKI kernels keep the existing route
+ * while Samsung kernels get the kprobe carrier without a special build.
+ */
+#ifndef SUSFS_SAMSUNG_NO_PATCH_TEXT
+#define SUSFS_SAMSUNG_NO_PATCH_TEXT -1
 #endif
+
+#define SUSFS_LSM_BTI		0xd503241fu
+#define SUSFS_LSM_BTI_C		0xd503245fu
+#define SUSFS_LSM_BTI_J		0xd503249fu
+#define SUSFS_LSM_BTI_JC	0xd50324dfu
+#define SUSFS_LSM_PACIASP	0xd503233fu
+#define SUSFS_LSM_PACIBSP	0xd503237fu
+
+/* The words a branch/probe has to step over: the four BTI forms and the two PAC prologues. */
+static inline bool susfs_lsm_insn_is_pad(u32 insn)
+{
+	return insn == SUSFS_LSM_BTI || insn == SUSFS_LSM_BTI_C ||
+	       insn == SUSFS_LSM_BTI_J || insn == SUSFS_LSM_BTI_JC ||
+	       insn == SUSFS_LSM_PACIASP || insn == SUSFS_LSM_PACIBSP;
+}
+
+#ifdef CONFIG_ARM64
+/*
+ * Take a PAC signature off @addr, using @sp as the signing instruction did.  The modifier
+ * travels in a register instead of moving sp, so an interrupt taken here still sees the
+ * stack it interrupted, and regs->sp (the interrupted SP) is used as the modifier rather
+ * than the handler's own SP.
+ *
+ * The instructions are .inst words, not mnemonics: ThinLTO assembles inline asm without
+ * -mbranch-protection, so "autia" is refused even on an image built with PAC enabled.
+ * autia x9,x10 = 0xdac11149, autib x9,x10 = 0xdac11549.
+ */
+static __always_inline unsigned long susfs_lsm_pac_strip_key_a(unsigned long addr,
+							       unsigned long sp)
+{
+	asm volatile("mov\tx10, %1\n"
+		     "mov\tx9, %0\n"
+		     ".inst\t0xdac11149\n"	/* autia x9, x10 */
+		     "mov\t%0, x9"
+		     : "+r" (addr), "+r" (sp)
+		     :
+		     : "x9", "x10", "memory");
+	return addr;
+}
+
+static __always_inline unsigned long susfs_lsm_pac_strip_key_b(unsigned long addr,
+							       unsigned long sp)
+{
+	asm volatile("mov\tx10, %1\n"
+		     "mov\tx9, %0\n"
+		     ".inst\t0xdac11549\n"	/* autib x9, x10 */
+		     "mov\t%0, x9"
+		     : "+r" (addr), "+r" (sp)
+		     :
+		     : "x9", "x10", "memory");
+	return addr;
+}
+
+/* The signing words: pacia x9,x10 = 0xdac10149, pacib x9,x10 = 0xdac10549. */
+static __always_inline unsigned long susfs_lsm_pac_sign_key_a(unsigned long addr,
+							       unsigned long sp)
+{
+	asm volatile("mov\tx10, %1\n"
+		     "mov\tx9, %0\n"
+		     ".inst\t0xdac10149\n"	/* pacia x9, x10 */
+		     "mov\t%0, x9"
+		     : "+r" (addr), "+r" (sp)
+		     :
+		     : "x9", "x10", "memory");
+	return addr;
+}
+
+static __always_inline unsigned long susfs_lsm_pac_sign_key_b(unsigned long addr,
+							       unsigned long sp)
+{
+	asm volatile("mov\tx10, %1\n"
+		     "mov\tx9, %0\n"
+		     ".inst\t0xdac10549\n"	/* pacib x9, x10 */
+		     "mov\t%0, x9"
+		     : "+r" (addr), "+r" (sp)
+		     :
+		     : "x9", "x10", "memory");
+	return addr;
+}
+
+/*
+ * Sign one pointer with each key and require the original back - the check that catches a
+ * swapped encoding at load.  The register-form PAC words are not in the HINT space, so on a
+ * CPU without FEAT_PAuth they raise Undefined Instruction: skip the test unless the CPU
+ * reports address authentication through both the kernel capability and ID_AA64ISAR1_EL1.
+ * Returning false leaves the strip paths out of service, which degrades safely.
+ */
+static __always_inline bool susfs_lsm_pac_selftest(void)
+{
+	unsigned long sample = (unsigned long)&sample;
+	u64 isar1;
+
+	if (!system_supports_address_auth())
+		return false;
+	isar1 = read_cpuid(ID_AA64ISAR1_EL1);
+	if (((isar1 >> 4) & 0xf) == 0 && ((isar1 >> 8) & 0xf) == 0)
+		return false;
+
+	return susfs_lsm_pac_strip_key_a(
+			susfs_lsm_pac_sign_key_a(sample, sample), sample) == sample &&
+	       susfs_lsm_pac_strip_key_b(
+			susfs_lsm_pac_sign_key_b(sample, sample), sample) == sample;
+}
+#else /* !CONFIG_ARM64 */
+static __always_inline bool susfs_lsm_pac_selftest(void)
+{
+	return false;
+}
+
+static __always_inline unsigned long susfs_lsm_pac_strip_key_a(unsigned long addr,
+							       unsigned long sp)
+{
+	return addr;
+}
+
+static __always_inline unsigned long susfs_lsm_pac_strip_key_b(unsigned long addr,
+							       unsigned long sp)
+{
+	return addr;
+}
+#endif /* CONFIG_ARM64 */
+
+/* Set once in ksu_lsm_hook_init() before any layer arms. */
+static bool susfs_lsm_pac_strip_ok;
+
+/* kernel_text_address() resolved at run time (no new link-time import); reached through a
+ * __nocfi wrapper because the kernel prototype may not match this module's CFI type id. */
+static int (*susfs_lsm_kernel_text_fn)(unsigned long);
+
+static __nocfi noinline bool susfs_lsm_is_kernel_text(unsigned long addr)
+{
+	return susfs_lsm_kernel_text_fn && susfs_lsm_kernel_text_fn(addr) != 0;
+}
+
+/* Clear PSTATE.BTYPE before the exception return: the caller reached this hook through an
+ * indirect call, and returning with BTYPE=call trips the BTI landing-pad check at the return
+ * site.  Also park @ret in x0 like a normal return. */
+static inline void susfs_lsm_kp_skip_to(struct pt_regs *regs, unsigned long pc,
+					unsigned long ret)
+{
+#ifdef __aarch64__
+	regs->pstate &= ~(3UL << 10);
+#endif
+	regs->pc = pc;
+	regs->regs[0] = ret;
+}
+
+/*
+ * Take the call this probe sits in away and return @ret to its caller.  False means no
+ * address could be vouched for, and the handler must then let the call run: skipping is a
+ * courtesy that hides output, while a jump to an unverified value is an instruction abort
+ * under panic_on_oops=1.
+ *
+ * The cases, cheapest first:
+ *  - x30 as it stands is kernel text: nothing signed it (the entry was a plain bti);
+ *  - the A key authenticates it back into kernel text: pac-ret entry, the usual case;
+ *  - the B key does: a build that signs with the B key.
+ * A signed value never passes kernel_text_address() - the MAC sits above the address bits -
+ * so "the strip did not work" and "it was never signed" cannot be confused.
+ */
+static inline bool susfs_lsm_kp_skip_call(struct pt_regs *regs, unsigned long ret)
+{
+	unsigned long lr = regs->regs[30];
+	unsigned long stripped;
+
+	if (susfs_lsm_is_kernel_text(lr)) {
+		susfs_lsm_kp_skip_to(regs, lr, ret);
+		return true;
+	}
+	if (susfs_lsm_pac_strip_ok) {
+		stripped = susfs_lsm_pac_strip_key_a(lr, regs->sp);
+		if (susfs_lsm_is_kernel_text(stripped)) {
+			susfs_lsm_kp_skip_to(regs, stripped, ret);
+			return true;
+		}
+		stripped = susfs_lsm_pac_strip_key_b(lr, regs->sp);
+		if (susfs_lsm_is_kernel_text(stripped)) {
+			susfs_lsm_kp_skip_to(regs, stripped, ret);
+			return true;
+		}
+	}
+	pr_err("lsm_hook: no address for the caller of the probe at %px (x30 %px is not "
+		   "text even after autia/autib) - running the call instead\n",
+		   (void *)regs->pc, (void *)lr);
+	return false;
+}
+
+static int ksu_lsm_kprobe_mode = -1;
+
+static bool ksu_lsm_use_kprobe(void)
+{
+	int mode = READ_ONCE(ksu_lsm_kprobe_mode);
+
+	if (mode >= 0)
+		return mode != 0;
+
+#if SUSFS_SAMSUNG_NO_PATCH_TEXT == 1
+	mode = 1;
+#elif SUSFS_SAMSUNG_NO_PATCH_TEXT == 0
+	mode = 0;
+#else
+	/* kallsyms/static data symbol: present on Samsung RKP kernels, absent on stock GKI. */
+	mode = find_kernel_symbol_exact_any("rkp_started") ? 1 : 0;
+#endif
+	WRITE_ONCE(ksu_lsm_kprobe_mode, mode);
+	return mode != 0;
+}
 
 struct ksu_lsm_hook_entry {
     struct ksu_lsm_hook *hook;
@@ -941,7 +1169,228 @@ static int ksu_lsm_hook_insert_scall(struct ksu_lsm_hook *hook)
 }
 #endif
 
-int ksu_lsm_hook(struct ksu_lsm_hook *hook)
+
+/* Arming a probe proves the symbol exists; it does not prove the kernel ever calls it.
+ * FULL LTO can devirtualise the dispatch when one LSM implements a hook and inline that
+ * implementation into its callers, which leaves the old out-of-line copy in the image and
+ * unreachable.  The probe then registers and never fires - the "armed and inert" shape no
+ * install-time check can see.  hits is bumped from inside the carrier, and the self check
+ * reads it across a path walk the kernel performs: link_path_walk() -> inode_permission()
+ * -> security_inode_permission(), and inode_permission is one of the members this carrier
+ * sits on.  Nothing is created or written; the walk's result is discarded.
+ */
+static DEFINE_PER_CPU(u64, ksu_lsm_hits);
+static int ksu_lsm_selfcheck_state = -2;	/* -2 not asked, -1 no answer, 0 silent, 1 fires */
+
+unsigned int ksu_lsm_hit_count(void)
+{
+    u64 total = 0;
+    int cpu;
+
+    for_each_possible_cpu(cpu)
+        total += per_cpu(ksu_lsm_hits, cpu);
+
+    return (unsigned int)total;
+}
+
+int ksu_lsm_selfcheck(void)
+{
+    /* Each entry has a component after the first slash: link_path_walk() returns as soon as
+     * the path is a bare prefix ("/" and "" both end here), so a walk of "/" would resolve
+     * nothing and prove nothing.  A missing tail is fine - the permission checks on the
+     * directories before it have already run, which is all this measures.
+     */
+    static const char *const paths[] = { "/proc/self", "/data/local", "/sys/class" };
+    bool walked = false;
+    size_t i;
+
+    if (!ksu_lsm_use_kprobe())
+        return -1;	/* only the kprobe carrier counts deliveries */
+
+    if (ksu_lsm_selfcheck_state != -2)
+        return ksu_lsm_selfcheck_state;
+
+    /* Real traffic already answered it: the carrier ran, nothing more to prove. */
+    if (ksu_lsm_hit_count()) {
+        ksu_lsm_selfcheck_state = 1;
+        return 1;
+    }
+
+    for (i = 0; i < ARRAY_SIZE(paths) && !ksu_lsm_hit_count(); i++) {
+        struct path p;
+
+        if (!kern_path(paths[i], LOOKUP_FOLLOW, &p)) {
+            path_put(&p);
+            walked = true;
+        }
+    }
+
+    if (ksu_lsm_hit_count())
+        ksu_lsm_selfcheck_state = 1;
+    else if (walked)
+        /* A walk completed and nothing was delivered: the carrier is installed and inert. */
+        ksu_lsm_selfcheck_state = 0;
+    else
+        /* Nothing could be walked, so this says nothing about the carrier; reporting "silent"
+         * would be a claim the check never made.
+         */
+        ksu_lsm_selfcheck_state = -1;
+
+    return ksu_lsm_selfcheck_state;
+}
+
+/*
+ * Samsung (RKP) install path.
+ *
+ * Every write the generic path makes lands in memory that is read-only after init: the
+ * security_hook_heads list head, the displaced node's back pointer inside selinux_hooks[],
+ * and (>= 6.12) the static-call word.  A Samsung kernel protects those pages at EL2, so
+ * with the kprobe carrier the write is refused by ksu_patch_text() and the generic path can
+ * only ever fail to load.
+ *
+ * The same effect is reached without touching that memory.  Each hook here is the insert
+ * shape, so its property is "runs before every registered LSM and can only add a denial".
+ * A kprobe on the LSM implementation (or the hook's `security_<member>()` dispatcher) has
+ * that same position: the decision function runs the replacement first (through its exact
+ * LSM type, so kCFI is satisfied) and, when it answers non-zero, the dispatcher returns
+ * that answer without running the rest of the chain.  When it answers 0 the probe returns
+ * 0 and the real chain - SELinux included - decides exactly as it would have without this
+ * module.
+ */
+static int __nocfi susfs_lsm_kprobe_pre(struct kprobe *p, struct pt_regs *regs)
+{
+    struct ksu_lsm_hook *hook = container_of(p, struct ksu_lsm_hook, kp);
+    int ret;
+
+    /* Counted inside the carrier: this is a call the kernel really made, which is what
+     * separates it from a probe that merely registered.
+     */
+    this_cpu_inc(ksu_lsm_hits);
+    ret = hook->kprobe_fn(hook, regs);
+
+    if (!ret)
+        return 0;
+
+    /* Skip first: when no address can be vouched for the probe must not take the call
+     * away, and x0 has to stay untouched for the real handler.  The helper also clears
+     * PSTATE.BTYPE and puts @ret in x0: the dispatcher reached this LSM hook through an
+     * indirect call, so returning to the caller with BTYPE=call would trip BTI.
+     */
+    if (!susfs_lsm_kp_skip_call(regs, (unsigned long)ret))	/* return to the caller at once */
+        return 0;
+    return 1;
+}
+
+static int lsm_kprobe_install_one(struct ksu_lsm_hook *hook)
+{
+    char sym[KSYM_SYMBOL_LEN];
+    unsigned long addr;
+    u32 insn = 0;
+    int ret, n;
+
+    if (!hook || !hook->insert || !hook->kprobe_fn || !hook->head_name)
+        return -EINVAL;
+
+    /* The name is built here, so a truncation would silently probe a *different* symbol -
+     * check it rather than let a short buffer pick the target.
+     */
+    if (hook->probe_name)
+        n = snprintf(sym, sizeof(sym), "%s", hook->probe_name);
+    else
+        n = snprintf(sym, sizeof(sym), "security_%s", hook->head_name);
+    if (n <= 0 || (size_t)n >= sizeof(sym)) {
+        pr_err("lsm_hook: %s: dispatcher name does not fit (%d)\n", hook->head_name, n);
+        return -EINVAL;
+    }
+
+    /* Exact name only, no variant fallback.  The functable resolver accepts the first
+     * `sym.<something>` too (.cfi_jt, .cold, .part.0, .lto_priv.N), and a probe has to sit
+     * on the dispatcher's ENTRY: a .cfi_jt stub is reached only by indirect calls (a direct
+     * `bl` never goes through it, so the hook would silently never fire), and a
+     * .cold/.part fragment is a different function whose return is not the caller's (so the
+     * "return at once with this answer" trick would skip part of a body).  A missing exact
+     * symbol is therefore reported instead of being answered with the wrong address.
+     *
+     * Being `T` is not the same as being reachable.  With CONFIG_LTO_CLANG_FULL the small
+     * dispatchers are inlined into every caller and the out-of-line copy survives only
+     * because it has external linkage, so a probe on it arms successfully and never fires
+     * (measured on a 5.15 Samsung image: 11 of 14 dispatchers have no caller left at all).
+     * A hook that has to fire therefore names the LSM implementation through probe_name.
+     */
+    addr = find_kernel_symbol_exact(sym);
+    if (!addr) {
+        pr_err("lsm_hook: %s: no exact %s in this kernel's kallsyms\n", hook->head_name, sym);
+        return -ENOENT;
+    }
+
+    /* A probe on the entry word takes the landing pad away.  Every one of these functions
+     * starts with paciasp, which is what an indirect call has to find at the entry under BTI,
+     * and a brk in its place turns the next indirect call into `Oops - BTI 0x36000002`
+     * (measured on a 5.15 Samsung image, at __arm64_sys_newfstatat+0x0).  Step over the pad
+     * instead.  +4 is safe on both builds: under pac-ret it is the prologue (sub sp / stp
+     * x29,x30, neither touches an argument register), and the skip helper strips the
+     * signature paciasp just put on x30 before it returns to the caller.
+     */
+    if (!copy_from_kernel_nofault(&insn, (void *)addr, sizeof(insn)) &&
+        susfs_lsm_insn_is_pad(insn))
+        addr += sizeof(insn);
+    hook->kp.pre_handler = susfs_lsm_kprobe_pre;
+    hook->kp.addr = (kprobe_opcode_t *)addr;
+    ret = register_kprobe(&hook->kp);
+    if (ret) {
+        pr_err("lsm_hook: %s: register_kprobe(%s) failed %d\n", hook->head_name, sym, ret);
+        susfs_kp_forget_addr(&hook->kp);
+        return ret;
+    }
+
+    SUSFS_LOGI("lsm_hook: %s: kprobe on %s (%px), replacement %px\n",
+            hook->head_name, sym, (void *)addr, hook->replacement);
+    return 0;
+}
+
+static int susfs_lsm_kprobe_install(struct ksu_lsm_hook *hook)
+{
+    const char *name = hook && hook->head_name ? hook->head_name : "lsm";
+    bool fresh;
+    int ret;
+
+    mutex_lock(&ksu_lsm_hook_lock);
+    fresh = !ksu_lsm_hook_is_tracked(hook);
+    ret = ksu_lsm_hook_track(hook);
+    mutex_unlock(&ksu_lsm_hook_lock);
+    if (ret) {
+        pr_err("lsm_hook: too many hooks to track: %d\n", ret);
+        return ret;
+    }
+    ret = lsm_kprobe_install_one(hook);
+    if (ret) {
+        if (fresh) {
+            mutex_lock(&ksu_lsm_hook_lock);
+            ksu_lsm_hook_untrack(hook);
+            mutex_unlock(&ksu_lsm_hook_lock);
+        }
+        pr_err("lsm_hook: %s: kprobe carrier refused the hook (%d)\n", name, ret);
+        return ret;
+    }
+    return 0;
+}
+
+static void susfs_lsm_kprobe_remove(struct ksu_lsm_hook *hook)
+{
+    if (!hook || !hook->kp.addr)
+        return;
+    unregister_kprobe(&hook->kp);
+    /* A probe that DID arm keeps its address after it is removed (see susfs_kprobe.h), so
+     * clear it or the next register_kprobe() on this object returns -EINVAL for good.
+     */
+    susfs_kp_forget_addr(&hook->kp);
+    mutex_lock(&ksu_lsm_hook_lock);
+    ksu_lsm_hook_untrack(hook);
+    mutex_unlock(&ksu_lsm_hook_lock);
+    SUSFS_LOGI("lsm_hook: %s: kprobe removed\n", hook->head_name ?: "unknown");
+}
+
+static int ksu_lsm_hook_patch(struct ksu_lsm_hook *hook)
 {
     int ret = 0;
     void *target;
@@ -1293,9 +1742,26 @@ out_unlock:
     return ret;
 }
 
+int ksu_lsm_hook(struct ksu_lsm_hook *hook)
+{
+    if (ksu_lsm_use_kprobe())
+        return susfs_lsm_kprobe_install(hook);
+    return ksu_lsm_hook_patch(hook);
+}
+
 void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
 {
     void **slot;
+
+    if (hook && hook->kp.addr) {
+        susfs_lsm_kprobe_remove(hook);
+        /* unregister_kprobe() stops new calls but does not wait for a pre_handler already
+         * running on another CPU, so drain before this module's text may go away.
+         */
+        ksu_lsm_hook_drain();
+        return;
+    }
+
     mutex_lock(&ksu_lsm_hook_lock);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
@@ -1427,6 +1893,11 @@ void ksu_unregister_lsm_hook(struct ksu_lsm_hook *hook)
  * can turn a missing symbol into a failed module load. */
 bool ksu_lsm_hook_ready(void)
 {
+    /* The kprobe carrier reaches the LSM implementations directly and does not need the
+     * hook-list table at all.
+     */
+    if (ksu_lsm_use_kprobe())
+        return true;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
     return find_kernel_symbol_exact("static_calls_table") != 0;
 #else
@@ -1438,7 +1909,23 @@ bool ksu_lsm_hook_ready(void)
  * addresses and calls the exit from the rollback path of a FAILED load, i.e. from plain .text. */
 void ksu_lsm_hook_init(void)
 {
+    bool kprobe = ksu_lsm_use_kprobe();
+
+    /* Pin the PAC encodings against the core that will run them, and resolve the text
+     * validator used before a probe skips a call.  Neither is fatal: without the strip a
+     * denial is not skipped and the real chain still decides, so hiding degrades safely.
+     */
+    susfs_lsm_pac_strip_ok = susfs_lsm_pac_selftest();
+    susfs_lsm_kernel_text_fn =
+        (void *)find_kernel_symbol_exact_any("kernel_text_address");
+    SUSFS_LOGI("lsm_hook: carrier=%s (SUSFS_SAMSUNG_NO_PATCH_TEXT=%d), pac strip %s, kernel_text_address %s\n",
+            kprobe ? "kprobe" : "hook-list", SUSFS_SAMSUNG_NO_PATCH_TEXT,
+            susfs_lsm_pac_strip_ok ? "ok" : "off",
+            susfs_lsm_kernel_text_fn ? "resolved" : "missing");
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+    if (kprobe) {
+        /* The static-call table is not used by this carrier. */
+    } else {
     /* Load-time self-check carried over from the stride derivation this file used before the
      * >= 6.12 slot arithmetic was switched to the compiled-in KSU_LSM_SLOTS_PER_HOOK
      * (MAX_LSM_COUNT).  lsm_active_cnt is the number of LSMs the kernel ENABLED, not the
@@ -1476,6 +1963,7 @@ void ksu_lsm_hook_init(void)
     SUSFS_LOGI("lsm_hook: static-call switch via %s\n",
             ksu_static_call_update_fn ? "the kernel's __static_call_update() symbol" :
             "the compiled-in __static_call_update() (no such symbol on this kernel)");
+    }
 #endif
     SUSFS_LOGI("lsm_hook: init, tracked hooks=%d\n", READ_ONCE(ksu_lsm_hook_count));
 }
