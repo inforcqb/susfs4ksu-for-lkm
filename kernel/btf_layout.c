@@ -238,7 +238,7 @@ int susfs_btf_field_offset(const char *name, const char *member,
         if (bits % (sizeof(void *) * 8) ||
             bits / 8 > t->size ||
             t->size - bits / 8 < sizeof(void *) ||
-            !susfs_btf_matches(m->type, type) ||
+            (type && !susfs_btf_matches(m->type, type)) ||
             (found && actual != bits / 8))
             return -EINVAL;
         actual = bits / 8;
@@ -272,7 +272,7 @@ int susfs_btf_member_offset(const char *name, const char *member,
             return -ENOENT;
         bits = susfs_btf_member_bits(t, m);
         if (bits % 8 || bits / 8 > t->size ||
-            !susfs_btf_matches(m->type, type) ||
+            (type && !susfs_btf_matches(m->type, type)) ||
             (found && actual != bits / 8))
             return -EINVAL;
         actual = bits / 8;
