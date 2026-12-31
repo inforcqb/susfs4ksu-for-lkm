@@ -15,6 +15,8 @@ extern atomic_t hide_hit_count, hide_enter_count, hide_layout_bad;
 extern char hide_modules_pending_val[HIDE_MODULES_CMDLINE];
 extern bool hide_modules_pending_given, hide_syms_ready;
 extern struct mutex hide_syms_param_lock;
+extern struct mutex hide_modules_sync_lock;
+extern atomic_t hide_modules_reconcile_pending;
 bool hide_module_name_match(const char *name);
 void hide_modules_commit(char dst[][MODULE_NAME_LEN], int n);
 #endif

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Kernel layouts, table identity, probe register adapters and lifecycle. */
 #include <linux/module.h>
+#include <linux/notifier.h>
+#include <linux/workqueue.h>
 #include <linux/version.h>
 #include <linux/kprobes.h>
 #include <linux/seq_file.h>
@@ -9,6 +11,7 @@
 #include <linux/uaccess.h>
 #include "susfs_log.h"
 #include "sus_path.h"
+#include "btf_layout.h"
 #include "symbol_resolver.h"
 #include "susfs_kprobe.h"
 #include "susfs_hook_engine.h"
@@ -17,9 +20,47 @@
 #include "susfs_hide_policy.h"
 #include "susfs_hide_phys.h"
 
-void hide_modules_sync_sysfs(void)
+/* struct module's list and name, from the running kernel's BTF when it has them: the struct is a
+ * __randomize_layout candidate, so offsetof() here is a guess about the kernel this module is
+ * loaded into.  0 means BTF had no answer and the compiled-in offset is used.
+ */
+static size_t hide_module_list_off;
+static size_t hide_module_name_off;
+
+static size_t hide_module_list_offset(void)
+{
+	return hide_module_list_off ?: offsetof(struct module, list);
+}
+
+static size_t hide_module_name_offset(void)
+{
+	return hide_module_name_off ?: offsetof(struct module, name);
+}
+
+static void hide_module_layout_init(void)
+{
+	size_t list = 0, name = 0;
+
+	if (susfs_btf_layout_init())
+		return;
+	if (susfs_btf_field_offset("module", "list", "list_head", &list) ||
+	    list + sizeof(struct list_head) > sizeof(struct module))
+		return;
+	if (susfs_btf_member_offset("module", "name", NULL, &name) ||
+	    name + MODULE_NAME_LEN > sizeof(struct module))
+		return;
+	hide_module_list_off = list;
+	hide_module_name_off = name;
+	SUSFS_LOGI("susfs_hide_syms: BTF layout of struct module: list=%zu name=%zu\n", list, name);
+}
+
+/* One reconcile pass.  Returns how many listed names could not be registered, so the caller can
+ * tell "nothing to do" from "a module is not loaded yet".  Process context.
+ */
+static int hide_modules_sync_sysfs_once(void)
 {
 	char path[64];
+	int failed = 0;
 	int i;
 
 	/* sus_path_del_path() is a no-op for a name that was never registered. */
@@ -37,6 +78,7 @@ void hide_modules_sync_sysfs(void)
 		if (rc) {
 			/* Not fatal: the /proc/modules line is filtered with or without a sysfs directory (-ENOENT: not loaded yet). */
 			atomic_inc(&n_sysfs_rules_failed);
+			failed++;
 			SUSFS_LOGI("hide_modules: %s: no sus_path rule (%d%s)\n", path, rc,
 				rc == -ENOENT ? " - not loaded, so its sysfs directory does not exist yet" : "");
 			continue;
@@ -45,7 +87,70 @@ void hide_modules_sync_sysfs(void)
 			hide_modules[i], MODULE_NAME_LEN);
 		atomic_inc(&n_sysfs_rules_added);
 	}
+	return failed;
 }
+
+/* -ENOENT here means "that module is not in the kernel yet", and a name can be listed long before
+ * its module is: a temporary-root setup injects kernelsu.ko after boot, and ksud applies its
+ * hidden_modules list from the loader's post-mount stage.  One pass would leave that module's
+ * /sys/module directory visible for the rest of the boot.
+ *
+ * MODULE_STATE_LIVE is raised by do_init_module() after mod_sysfs_setup(), i.e. once
+ * /sys/module/<name> exists, so the pass is driven by the event instead of a timer.
+ */
+/* hide_modules_applied[] has no lock of its own: the command handler and the notifier both rewrite
+ * it.  Serialise the whole pass.
+ */
+/* Reconcile the /sys/module/<name> rules with the list: one rule per listed name.  Process context. */
+void hide_modules_sync_sysfs(void)
+{
+	mutex_lock(&hide_modules_sync_lock);
+	hide_modules_sync_sysfs_once();
+	mutex_unlock(&hide_modules_sync_lock);
+}
+
+/* The notifier runs inside do_init_module(), so it resolves no path and takes no inode lock there:
+ * it queues the pass.  The pending flag is what makes the coalescing safe: a load that lands while a
+ * pass is running cannot be dropped by schedule_work() returning false, because the work re-runs
+ * once more when the flag is set.
+ */
+static void hide_modules_reconcile_work(struct work_struct *w)
+{
+	do {
+		atomic_set(&hide_modules_reconcile_pending, 0);
+		hide_modules_sync_sysfs();
+	} while (atomic_read(&hide_modules_reconcile_pending));
+}
+
+static DECLARE_WORK(hide_modules_reconcile, hide_modules_reconcile_work);
+
+static int hide_modules_module_notify(struct notifier_block *nb,
+				      unsigned long val, void *data)
+{
+	struct module *mod = data;
+
+	if (val == MODULE_STATE_GOING) {
+		char path[64];
+
+		/* Matched by path string, so this needs no filesystem lookup and is safe here.  A rule
+		 * left behind would pin the old inode and, after a reload, point at a stale one.
+		 */
+		snprintf(path, sizeof(path), "/sys/module/%s",
+			 (const char *)mod + hide_module_name_offset());
+		sus_path_del_path(path);
+		return NOTIFY_DONE;
+	}
+	if (val == MODULE_STATE_LIVE && READ_ONCE(n_hide_modules)) {
+		atomic_set(&hide_modules_reconcile_pending, 1);
+		schedule_work(&hide_modules_reconcile);
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block hide_modules_module_nb = {
+	.notifier_call = hide_modules_module_notify,
+};
+static bool hide_modules_nb_registered;
 
 /* Local mirror of kernel/kallsyms.c struct kallsym_iter; only the name field matters here.
  *
@@ -106,8 +211,8 @@ static bool hide_m_should_hide(struct seq_file *m, void *p)
 
 	if (!m || (modules_op_target && m->op != modules_op_target) || !p)
 		return false;
-	mod = (struct module *)((char *)p - offsetof(struct module, list));
-	return susfs_hide_module_decide(mod->name);
+	mod = (struct module *)((char *)p - hide_module_list_offset());
+	return susfs_hide_module_decide((const char *)mod + hide_module_name_offset());
 }
 
 int __nocfi hide_syms_s_show_decide(struct seq_file *m, void *p)
@@ -167,8 +272,8 @@ static int hide_syms_m_show_pre(struct kprobe *kp, struct pt_regs *regs)
 		return 0;
 
 	/* Same recovery the kernel's own m_show() does: the iterator hands over &module->list, so the module is one offset away. */
-	mod = (struct module *)((char *)p - offsetof(struct module, list));
-	if (!susfs_hide_module_decide(mod->name))
+	mod = (struct module *)((char *)p - hide_module_list_offset());
+	if (!susfs_hide_module_decide((const char *)mod + hide_module_name_offset()))
 		return 0;
 
 	regs_set_return_value(regs, 0);		/* no output for this entry */
@@ -238,6 +343,7 @@ int susfs_hide_phys_init(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 {
 	int rc;
 
+	hide_module_layout_init();
 	/* No retry path exists for this layer today (it is armed once, from the layer table).  If one
 	 * is ever added it MUST re-run hide_syms_resolve_show() instead of calling register_kprobe()
 	 * again: on the identity path susfs_kp_forget_addr() leaves neither .addr nor .symbol_name
@@ -293,6 +399,13 @@ int susfs_hide_phys_init(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 			SUSFS_LOGI("susfs_hide_syms: m_show inline at %px\n", (void *)hide_m_addr);
 		}
 	}
+	/* A module that loads later (a temporary-root injection) gets its /sys/module rule from here. */
+	if (!hide_modules_nb_registered) {
+		if (register_module_notifier(&hide_modules_module_nb))
+			pr_warn("susfs_hide_syms: register_module_notifier failed - a module loaded after this point keeps its /sys/module directory\n");
+		else
+			hide_modules_nb_registered = true;
+	}
 	return 0;
 }
 
@@ -308,6 +421,12 @@ void susfs_hide_phys_exit(struct susfs_hook *s_hook, struct susfs_hook *m_hook)
 	}
 	modules_op_target = NULL;
 	kallsyms_op_target = NULL;
+	if (hide_modules_nb_registered) {
+		hide_modules_nb_registered = false;
+		if (unregister_module_notifier(&hide_modules_module_nb))
+			pr_warn("susfs_hide_syms: unregister_module_notifier failed - the module notifier may outlive this module\n");
+	}
+	cancel_work_sync(&hide_modules_reconcile);
 }
 
 bool susfs_hide_phys_active(void)

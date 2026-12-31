@@ -17,6 +17,8 @@ char hide_modules_pending_val[HIDE_MODULES_CMDLINE];
 bool hide_modules_pending_given;
 bool hide_syms_ready;
 DEFINE_MUTEX(hide_syms_param_lock);
+DEFINE_MUTEX(hide_modules_sync_lock);
+atomic_t hide_modules_reconcile_pending = ATOMIC_INIT(0);
 
 atomic_t hide_hit_count = ATOMIC_INIT(0);
 atomic_t hide_enter_count = ATOMIC_INIT(0);
