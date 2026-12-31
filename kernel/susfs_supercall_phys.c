@@ -110,6 +110,11 @@ struct susfs_fp_hook susfs_supercall_reboot_fp = {
 	.orig_slot = &susfs_reboot_orig,
 };
 
+/* Tier 2 is a load-time fact, so say it once: a line per command would push the 256-line
+ * module ring over itself and bury the load-time diagnostics that matter.
+ */
+static bool sc_observer_logged;
+
 /* Fallback delivery for kernels whose sys_call_table cannot be hooked: on arm64 GKI under pKVM the
  * table page is EL2-protected and the FP backend above finds no landing pad.  This is the
  * pre-792ac97 kprobe path, still what sus_map and sus_mount use. */
@@ -147,11 +152,23 @@ static int reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	if (susfs_supercall_defer(cmd, payload))
 		return 0;
 
-	/* Upstream's reboot.c patch makes a handled supercall return 0 instead of falling
-	 * through to the real reboot path; mirror it from the kprobe. */
-	regs->pc = regs->regs[30];
-	regs->regs[0] = 0;
-	return 1;
+	/* Observer only: always return 0 so kprobes single-steps the saved instruction and the
+	 * syscall runs to completion.  Skipping the rest of __arm64_sys_reboot by overwriting
+	 * pc with x30 is unsafe from this probe: if the probe does not sit on a plain BTI
+	 * landing pad at offset 0 - the placement is behind a real prologue, or +0 is a kprobe
+	 * BRK from another module - leaving without running the saved instruction leaves
+	 * SP/SCS unbalanced and faults the kernel, killing the caller (ksud).  Without the
+	 * skip, reboot(2) rejects these magic values itself and returns -EINVAL, while the
+	 * command still runs from task_work and writes its result into payload.err.  A client
+	 * that reads the payload (ksud: abi::call() at every site except the kstat add) sees
+	 * success; one that reads the syscall return sees -EINVAL.
+	 */
+	if (!sc_observer_logged) {
+		sc_observer_logged = true;
+		SUSFS_LOGI("susfs supercall: observer mode - reboot(2) answers -EINVAL, "
+			   "the payload still carries the result\n");
+	}
+	return 0;
 }
 
 static struct kprobe reboot_kp = {
