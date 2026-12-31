@@ -33,6 +33,7 @@
 #include "susfs_kprobe.h"
 #include "susfs_log.h"
 #include "patch_memory.h"
+#include "susfs_rkp.h"
 #include "lsm_hook.h"
 #include "hk.h"
 #include "hk_inline.h"
@@ -59,6 +60,9 @@ struct hook_target {
 	struct hk_inline inline_hook;
 	struct kprobe kp;
 	struct susfs_hook *hook;		/* first consumer, for raw fallback */
+	bool rkp_branch;			/* S_SHOW/M_SHOW on the branch route */
+	unsigned long rkp_dst;			/* slot holding the resolved entry */
+	void *rkp_src;				/* slot holding the branch target */
 };
 
 static struct hook_target targets[SUSFS_HOOK_TARGET_COUNT];
@@ -406,6 +410,30 @@ static int install_inline(struct hook_target *t, struct susfs_hook *h)
 	    h->target == SUSFS_HOOK_TARGET_M_SHOW) {
 		if (!h->stub || !h->tramp)
 			return SUSFS_HOOK_INSTALL_FAILED;
+		/* On an RKP target the HooKern entry stub cannot arm (its trampoline
+		 * page needs a page-table write EL2 does not allow), so the entry
+		 * gets a branch through the kernel's own patcher instead and the
+		 * callthru stub goes into the trampoline slot the assembly stub
+		 * jumps to. */
+		if (susfs_rkp_active()) {
+			unsigned long target = susfs_hook_resolve(t->symbol);
+
+			if (!target)
+				return SUSFS_HOOK_INSTALL_FAILED;
+			t->rkp_dst = target;
+			t->rkp_src = (void *)h->stub;
+			rc = susfs_rkp_branch_patch_callthru(&t->rkp_dst, &t->rkp_src,
+							     (void **)h->tramp);
+			if (rc) {
+				t->rkp_dst = 0;
+				t->rkp_src = NULL;
+				return SUSFS_HOOK_INSTALL_FAILED;
+			}
+			t->rkp_branch = true;
+			t->backend = BACKEND_INLINE;
+			t->installed = true;
+			return SUSFS_HOOK_OK;
+		}
 		rc = hk_inline_hook_stub(&t->inline_hook, t->symbol,
 					 (unsigned long)h->stub, h->tramp);
 		if (rc)
@@ -513,16 +541,30 @@ static void raw_probes_uninstall(struct susfs_hook *h);
 static int install_table(struct hook_target *t, struct susfs_hook *h)
 {
 	struct seq_operations *op = h->seq_op;
+	void *orig;
 
 	t->hook = h;
 	if (!op || !h->seq_wrap)
 		return SUSFS_HOOK_INSTALL_FAILED;
-	h->seq_orig = (void *)READ_ONCE(op->show);
-	if (!h->seq_orig)
+	orig = (void *)READ_ONCE(op->show);
+	h->seq_orig = orig;
+	if (!orig)
 		return SUSFS_HOOK_INSTALL_FAILED;
-	if (ksu_patch_text((void *)&op->show, &h->seq_wrap,
-			   sizeof(h->seq_wrap), KSU_PATCH_TEXT_FLUSH_DCACHE))
+	/* On RKP the slot stays untouched: the branch goes at the entry of the
+	 * function it points at, and the callthru stub is published where the
+	 * wrapper reads its original (h->seq_orig_slot) before the branch is
+	 * live. */
+	if (susfs_rkp_active()) {
+		void **callthru = h->seq_orig_slot ? h->seq_orig_slot : &h->seq_orig;
+
+		if (susfs_patch_text_slot((void *)&op->show, &h->seq_wrap,
+					  callthru))
+			return SUSFS_HOOK_INSTALL_FAILED;
+	} else if (ksu_patch_text((void *)&op->show, &h->seq_wrap,
+				  sizeof(h->seq_wrap),
+				  KSU_PATCH_TEXT_FLUSH_DCACHE)) {
 		return SUSFS_HOOK_INSTALL_FAILED;
+	}
 	t->backend = BACKEND_TABLE;
 	t->installed = true;
 	return SUSFS_HOOK_OK;
@@ -563,9 +605,24 @@ static void uninstall_target(struct hook_target *t)
 {
 	if (!t->installed)
 		return;
-	if (t->backend == BACKEND_INLINE)
-		hk_inline_unhook(&t->inline_hook);
-	else if (t->backend == BACKEND_KPROBE) {
+	if (t->backend == BACKEND_INLINE) {
+		if (t->rkp_branch) {
+			void *orig = (void *)t->rkp_dst;
+
+			if (t->rkp_dst &&
+			    susfs_rkp_branch_patch(&t->rkp_dst, &orig))
+				pr_warn("susfs_hooks: %s rkp branch restore failed\n",
+					t->hook ? t->hook->name : "?");
+			t->rkp_branch = false;
+			t->rkp_dst = 0;
+			t->rkp_src = NULL;
+			/* In-flight callers can still be inside the assembly stub
+			 * parked in module text after the branch is gone. */
+			susfs_fp_drain();
+		} else {
+			hk_inline_unhook(&t->inline_hook);
+		}
+	} else if (t->backend == BACKEND_KPROBE) {
 		if (t->hook && t->hook->probes && t->hook->nprobes) {
 			raw_probes_uninstall(t->hook);
 		} else {
@@ -586,6 +643,8 @@ static void uninstall_target(struct hook_target *t)
 				   KSU_PATCH_TEXT_FLUSH_DCACHE))
 			pr_warn("susfs_hooks: %s table restore failed\n",
 				h->name);
+		if (susfs_rkp_active())
+			susfs_fp_drain();
 	}
 	t->backend = BACKEND_NONE;
 	t->installed = false;

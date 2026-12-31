@@ -947,6 +947,7 @@ static void sus_map_arm_show_wrappers(void)
 			sus_map_orig_show = orig;
 			sus_map_show_map_reg.seq_op = (struct seq_operations *)op;
 			sus_map_show_map_reg.seq_wrap = (void *)sus_map_show_map_wrap;
+			sus_map_show_map_reg.seq_orig_slot = (void **)&sus_map_orig_show;
 			if (!susfs_hook_register_assign(&sus_map_show_map_reg,
 						    SUSFS_HOOK_BACKEND_TABLE)) {
 				sus_map_show_armed = true;
@@ -971,6 +972,7 @@ static void sus_map_arm_show_wrappers(void)
 			sus_map_orig_smap = orig;
 			sus_map_show_smap_reg.seq_op = (struct seq_operations *)op;
 			sus_map_show_smap_reg.seq_wrap = (void *)sus_map_show_smap_wrap;
+			sus_map_show_smap_reg.seq_orig_slot = (void **)&sus_map_orig_smap;
 			if (!susfs_hook_register_assign(&sus_map_show_smap_reg,
 						    SUSFS_HOOK_BACKEND_TABLE)) {
 				sus_map_smap_armed = true;

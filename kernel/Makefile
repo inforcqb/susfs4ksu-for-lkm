@@ -8,7 +8,7 @@
 
 obj-m += susfs_guard_lkm.o
 
-susfs_guard_lkm-objs := susfs_main.o susfs_main_data.o susfs_main_phys.o patch_memory.o symbol_resolver.o lsm_hook.o susfs_hook_engine.o susfs_hooks.o \
+susfs_guard_lkm-objs := susfs_main.o susfs_main_data.o susfs_main_phys.o patch_memory.o susfs_rkp.o symbol_resolver.o lsm_hook.o susfs_hook_engine.o susfs_hooks.o \
               susfs_uname.o susfs_uname_data.o susfs_uname_policy.o susfs_uname_phys.o \
               susfs_kstat.o sus_map.o sus_path.o sus_mount.o \
               spoof_cmdline.o spoof_cmdline_data.o spoof_cmdline_policy.o spoof_cmdline_phys.o susfs_open_redirect.o susfs_enable_log.o susfs_enable_log_data.o susfs_enable_log_policy.o susfs_enable_log_phys.o \
@@ -23,6 +23,12 @@ susfs_guard_lkm-objs += kallrecon/lib/core.o kallrecon/lib/access.o kallrecon/li
               kallrecon/lib/symbol.o kallrecon/lib/slide.o kallrecon/lib/fastboot.o \
               kallrecon/lib/hint.o kallrecon/lib/variant.o kallrecon/lib/anchor.o
 
+# HooKern hooks arm through its own trampoline allocator, which verifies and
+# clears table-level PXN on the trampoline page; there is no PTE-write switch
+# left in this engine (upstream dropped the HK_ALLOW_PTE_WRITE path with the
+# RET X17 change).  On a Samsung RKP target the text-slot routes (fp_hook,
+# hide_syms s_show/m_show, seq table wrappers) go through susfs_rkp.c's
+# aarch64_insn_patch_text branch engine instead, which touches no page table.
 susfs_guard_lkm-objs += HooKern/hk.o HooKern/hk_ksym.o HooKern/hk_patch.o HooKern/hk_flush.o \
               HooKern/hk_inline.o
 

@@ -146,6 +146,10 @@ struct susfs_hook {
 	struct seq_operations *seq_op;
 	void *seq_wrap;
 	void *seq_orig;
+	/* Where the wrapper reads the original on the TABLE form; on the RKP
+	 * branch route the callthru stub is published here before the branch
+	 * becomes reachable.  NULL keeps the original in seq_orig itself. */
+	void **seq_orig_slot;
 	/* Filled by the centre. */
 	enum susfs_hook_backend backend;
 	bool installed;

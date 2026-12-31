@@ -13,6 +13,7 @@
 #include "symbol_resolver.h"
 #include "ksu_allow_gate.h"	/* susfs_ksu_allow_kind: whether ksu_file applies at all */
 #include "patch_memory.h"	/* ksu_patch_memory_init(): the flush helper's name differs per kernel */
+#include "susfs_rkp.h"		/* susfs_rkp_init/exit, susfs_rkp_active(): the branch route */
 #include "susfs_enable_log.h"
 #include "susfs_log.h"
 #include "ksu_umount_gate.h"
@@ -93,7 +94,8 @@ static int layer_lsm_hook_init(void)
  * carries the per-layer FATAL bool passed to susfs_load_layer().  Keep the enum and the table in
  * the same order. */
 enum susfs_layer_id {
-    SUSFS_L_FP_HOOK = 0,
+    SUSFS_L_RKP_BRANCH = 0,
+    SUSFS_L_FP_HOOK,
     SUSFS_L_HOOKS,
     SUSFS_L_KSU_UMOUNT_GATE,
     SUSFS_L_KSU_ALLOW_GATE,
@@ -123,6 +125,9 @@ static struct susfs_layer {
     bool armed;			/* exit is run for every layer that was attempted */
     int feature;			/* enum susfs_feature armed on a successful init, or -1 */
 } susfs_layers[] = {
+    /* Only asks whether the RKP branch-patch helper resolves; nothing is patched here, so a
+     * kernel without RKP simply keeps the table route and load carries on. */
+    { "rkp_branch",	susfs_rkp_init,			susfs_rkp_exit,		false, -1 },
     /* First, and FATAL: every fp-hook layer below (create_gate, opath, dirent, kstat, ...)
      * installs its entries through this cache.  A module that loaded without it would accept
      * rules that no fp-hook layer can ever apply - the "loaded but inert" shape this table
@@ -134,7 +139,7 @@ static struct susfs_layer {
     /* NOT fatal: this layer only decides whether KernelSU's predicate was found at load.
      * When it was not, the gates answer the pre-#34 way and every other layer still works - so a
      * failure here is a degradation, not a reason to refuse the module.  Skipping this init entirely
-     * (fail_layer=2) is safe for the same reason: the flag it sets defaults to the pre-#34 answer. */
+     * (fail_layer=3) is safe for the same reason: the flag it sets defaults to the pre-#34 answer. */
     { "ksu_umount_gate", susfs_ksu_umount_gate_init,	NULL,			false, -1 },
     { "ksu_allow_gate",	susfs_ksu_allow_gate_init,	NULL,			false, -1 },
     /* FATAL: every LSM layer below (sus_path first) inserts through this file's table hooks.
@@ -170,14 +175,14 @@ static struct susfs_layer {
 
 /* Diagnostic: make one layer's init fail, by 1-based index, to exercise the rollback path
  * on the device - a `fatal` layer failing must leave the load with nothing armed.
- * `fail_layer=2` skips the ksu_umount_gate init WITHOUT failing the load (that layer is not fatal),
+ * `fail_layer=3` skips the ksu_umount_gate init WITHOUT failing the load (that layer is not fatal),
  * which is safe only because its flag defaults to the pre-#34 answer - see ksu_umount_gate.c.
  *
  * Index map (keep this list and the fail_layer= references in tools/verify-gki.sh and the layer
  * comments in sync whenever a layer is inserted):
- *   1 fp_hook   2 ksu_umount_gate  3 ksu_allow_gate  4 lsm_hook   5 sus_path
- *   6 create_gate  7 opath  8 dirent  9 uname  10 kstat  11 sus_map  12 sus_mount
- *   13 cmdline  14 open_redirect  15 enable_log  16 avc_spoof  17 supercall  18 hide_syms
+ *   1 rkp_branch  2 fp_hook  3 ksu_umount_gate  4 ksu_allow_gate  5 lsm_hook  6 sus_path
+ *   7 create_gate  8 opath  9 dirent  10 uname  11 kstat  12 sus_map  13 sus_mount
+ *   14 cmdline  15 open_redirect  16 enable_log  17 avc_spoof  18 supercall  19 hide_syms
  */
 static int fail_layer;
 module_param_named(fail_layer, fail_layer, int, 0644);
@@ -205,6 +210,7 @@ static const struct {
     int id;
     bool fatal;
 } susfs_load_plan[] = {
+    { SUSFS_L_RKP_BRANCH, false },
     { SUSFS_L_FP_HOOK, true },
     { SUSFS_L_HOOKS, false },
     { SUSFS_L_KSU_UMOUNT_GATE, false },

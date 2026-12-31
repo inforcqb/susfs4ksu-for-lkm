@@ -62,6 +62,11 @@ void susfs_hook_override(const char *name, unsigned long addr)
 	susfs_hk_noverride++;
 }
 
+unsigned long susfs_hook_resolve(const char *name)
+{
+	return susfs_hk_resolve(name);
+}
+
 bool susfs_hook_engine_active(void)
 {
 	return susfs_hk_inited;

@@ -11,6 +11,9 @@ unsigned long susfs_hook_slot_resolve(enum susfs_hook_slot slot);
 const char *susfs_hook_slot_name(enum susfs_hook_slot slot);
 void susfs_hook_map_report(void);
 
+/* The same resolver HooKern uses, with the registered overrides (s_show/m_show). */
+unsigned long susfs_hook_resolve(const char *name);
+
 /* Own the single HooKern hk_init()/hk_exit() lifetime.  A slot consumer must
  * resolve through susfs_hook_slot_resolve() and use hk_inline_hook() only when
  * susfs_hook_slot_enabled() is true. */

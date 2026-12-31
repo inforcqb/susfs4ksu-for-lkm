@@ -42,6 +42,7 @@
 #include "symbol_resolver.h"
 #include "susfs_log.h"
 #include "susfs_fp_hook.h"
+#include "susfs_rkp.h"
 
 /* The BTI landing pad of an indirect call target: 'bti c' (an unallocated HINT
  * on cores without BTI, so checking for it is correct either way). */
@@ -72,11 +73,28 @@ static int fp_compat_nr(const struct susfs_fp_hook *h)
 
 /* One table patch, with the same ordering rule for both tables: the wrapper reads
  * its original out of the module slot, so the slot is published first and the
- * write is verified afterwards. */
+ * write is verified afterwards.
+ *
+ * On a Samsung (RKP) target the slot is rodata and stays untouched: the function it points at
+ * gets a branch instead, and @callthru receives the callable entry for the displaced original
+ * BEFORE that branch becomes reachable.  That is not an optimisation - a wrapper that calls the
+ * original function pointer while the original's entry is the branch re-enters the wrapper
+ * forever, and it would do so on every stat/open/getdents64 of the system.  The RKP route needs
+ * no read-back: susfs_rkp_branch_patch_callthru() reports whether the kernel's own text patcher
+ * accepted the branch.
+ */
 static int fp_patch_entry(susfs_syscall_fn_t *table, int nr, const char *name,
-			  susfs_syscall_fn_t wrapper, susfs_syscall_fn_t old)
+			  susfs_syscall_fn_t wrapper, susfs_syscall_fn_t old,
+			  susfs_syscall_fn_t *callthru)
 {
 	int err;
+
+	if (susfs_rkp_active()) {
+		err = susfs_rkp_branch_patch_callthru(&table[nr], &wrapper, (void **)callthru);
+		if (err)
+			pr_warn("susfs_fp: %s: branch install failed %d\n", name, err);
+		return err;
+	}
 
 	err = ksu_patch_text(&table[nr], &wrapper, sizeof(wrapper),
 			     KSU_PATCH_TEXT_FLUSH_DCACHE);
@@ -92,6 +110,38 @@ static int fp_patch_entry(susfs_syscall_fn_t *table, int nr, const char *name,
 		return -EIO;
 	}
 	return 0;
+}
+
+/* The inverse, on whichever route is in use.  On the RKP route the slot was never written, so
+ * what has to go is the branch site - keyed on the function the slot still points at.
+ */
+static int fp_restore_entry(susfs_syscall_fn_t *table, int nr, const char *name,
+			    susfs_syscall_fn_t orig)
+{
+	int err;
+
+	if (susfs_rkp_active()) {
+		err = susfs_rkp_branch_patch(&table[nr], &orig);
+		if (err)
+			pr_warn("susfs_fp: %s: branch restore failed %d\n", name, err);
+		return err;
+	}
+
+	err = ksu_patch_text(&table[nr], &orig, sizeof(orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
+	if (err)
+		pr_warn("susfs_fp: %s: restore failed %d\n", name, err);
+	return err;
+}
+
+/* True when this entry is still ours on the RKP route: the slot names the original function and
+ * a branch site for it is what the layer installed.  Without this the two "is it still ours"
+ * checks below would refuse every restore on a Samsung target (the slot never becomes the
+ * wrapper there) and leave the branch behind after the module is gone.
+ */
+static bool fp_ours_on_branch_route(susfs_syscall_fn_t entry, susfs_syscall_fn_t wrapper,
+				    susfs_syscall_fn_t orig)
+{
+	return susfs_rkp_active() && entry != wrapper && orig && susfs_rkp_get_stub((void *)orig);
 }
 
 int susfs_fp_init(void)
@@ -295,7 +345,7 @@ int susfs_fp_install(struct susfs_fp_hook *h)
 			WRITE_ONCE(*h->orig_slot, old);
 		smp_wmb();
 
-		err = fp_patch_entry(sys_call_table_ptr, h->nr, h->name, h->wrapper, old);
+		err = fp_patch_entry(sys_call_table_ptr, h->nr, h->name, h->wrapper, old, h->orig_slot);
 		if (err)
 			return err;
 		native_done = true;
@@ -319,8 +369,7 @@ int susfs_fp_install(struct susfs_fp_hook *h)
 				pr_warn("susfs_fp: %s: compat entry %d already points at our wrapper - stale from a previous load, refusing to recurse\n",
 					h->name, cnr);
 				if (native_done)
-					ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
-						       sizeof(h->orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
+					fp_restore_entry(sys_call_table_ptr, h->nr, h->name, h->orig);
 				return -EINVAL;
 			} else {
 				h->orig_compat = cold;
@@ -328,12 +377,11 @@ int susfs_fp_install(struct susfs_fp_hook *h)
 					WRITE_ONCE(*h->orig_slot_compat, cold);
 				smp_wmb();
 				err = fp_patch_entry(compat_sys_call_table_ptr, cnr, h->name,
-						     compat_wrapper, cold);
+						     compat_wrapper, cold, h->orig_slot_compat);
 				if (err) {
 					/* Keep the two tables consistent rather than half-armed. */
 					if (native_done)
-						ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
-							       sizeof(h->orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
+						fp_restore_entry(sys_call_table_ptr, h->nr, h->name, h->orig);
 					return err;
 				}
 				compat_done = true;
@@ -370,16 +418,18 @@ void susfs_fp_remove(struct susfs_fp_hook *h)
 	cnr = fp_compat_nr(h);
 	compat_wrapper = h->wrapper_compat ? h->wrapper_compat : h->wrapper;
 
-	if (h->nr >= 0 && READ_ONCE(sys_call_table_ptr[h->nr]) != h->wrapper) {
+	if (h->nr >= 0 && READ_ONCE(sys_call_table_ptr[h->nr]) != h->wrapper &&
+	    !fp_ours_on_branch_route(READ_ONCE(sys_call_table_ptr[h->nr]), h->wrapper, h->orig)) {
 		pr_warn("susfs_fp: nr %d is not ours any more, leaving the native entry alone\n",
 			h->nr);
 		native_ours = false;
 	}
 
 	if (cnr >= 0 && compat_sys_call_table_ptr && h->orig_compat &&
-	    READ_ONCE(compat_sys_call_table_ptr[cnr]) == compat_wrapper) {
-		err = ksu_patch_text(&compat_sys_call_table_ptr[cnr], &h->orig_compat,
-				     sizeof(h->orig_compat), KSU_PATCH_TEXT_FLUSH_DCACHE);
+	    (READ_ONCE(compat_sys_call_table_ptr[cnr]) == compat_wrapper ||
+	     fp_ours_on_branch_route(READ_ONCE(compat_sys_call_table_ptr[cnr]), compat_wrapper,
+				     h->orig_compat))) {
+		err = fp_restore_entry(compat_sys_call_table_ptr, cnr, h->name, h->orig_compat);
 		if (err)
 			pr_warn("susfs_fp: %s: compat entry %d restore failed %d\n",
 				h->name, cnr, err);
@@ -389,8 +439,7 @@ void susfs_fp_remove(struct susfs_fp_hook *h)
 
 	/* nr < 0 means there is no native entry: only the compat one above was ours. */
 	if (h->nr >= 0 && native_ours) {
-		err = ksu_patch_text(&sys_call_table_ptr[h->nr], &h->orig,
-				     sizeof(h->orig), KSU_PATCH_TEXT_FLUSH_DCACHE);
+		err = fp_restore_entry(sys_call_table_ptr, h->nr, h->name, h->orig);
 		if (err)
 			pr_warn("susfs_fp: nr %d restore failed %d\n", h->nr, err);
 		else
